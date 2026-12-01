@@ -83,7 +83,76 @@ class AppLocalizationsFa extends AppLocalizations {
       'اتاق بسازید یا با نشانی شبکه به اتاقی بپیوندید.';
 
   @override
+  String get voice => 'صدا';
+
+  @override
+  String get chat => 'گفت‌وگو';
+
+  @override
   String get roomSettings => 'تنظیمات اتاق';
+
+  @override
+  String get roomName => 'نام اتاق';
+
+  @override
+  String get username => 'نام کاربری';
+
+  @override
+  String get yourDisplayName => 'نام نمایشی شما';
+
+  @override
+  String get chatHistory => 'تاریخچه اتاق‌ها';
+
+  @override
+  String get noChatRoomHistory =>
+      'هنوز اتاق گفت‌وگویی ندارید. یک اتاق میزبانی کنید یا بپیوندید.';
+
+  @override
+  String get hostedRoom => 'میزبانی‌شده';
+
+  @override
+  String get joinedRoom => 'پیوسته‌شده';
+
+  @override
+  String get sampleChatRoomOne => 'تیم طراحی';
+
+  @override
+  String get sampleChatRoomTwo => 'اتاق دوستان';
+
+  @override
+  String get sampleChatRoomThree => 'گفت‌وگوی هفتگی';
+
+  @override
+  String get hostNewChatRoom => 'میزبانی اتاق گفت‌وگوی جدید';
+
+  @override
+  String get joinChatRoom => 'پیوستن به اتاق گفت‌وگو';
+
+  @override
+  String get roomLink => 'پیوند اتاق';
+
+  @override
+  String get roomLinkHint => 'برای نمونه 192.168.1.10:A7B9X2';
+
+  @override
+  String get invalidRoomLink =>
+      'پیوند معتبر را با قالب IP:ROOM_CODE وارد کنید.';
+
+  @override
+  String get invalidRoomCode => 'کد اتاق باید ۶ حرف یا عدد باشد.';
+
+  @override
+  String get chatRoomApprovalPending =>
+      'در انتظار تأیید درخواست توسط میزبان...';
+
+  @override
+  String get copyRoomLink => 'کپی پیوند اتاق';
+
+  @override
+  String get roomLinkCopied => 'پیوند اتاق کپی شد';
+
+  @override
+  String get chatRoomDefault => 'اتاق گفت‌وگو';
 
   @override
   String get hostIp => 'نشانی IP میزبان';
@@ -105,7 +174,7 @@ class AppLocalizationsFa extends AppLocalizations {
   String get addTurnConfig => 'افزودن تنظیم TURN';
 
   @override
-  String get deleteSelectedTurnConfig => 'حذف تنظیم انتخاب‌شده TURN';
+  String get deleteSelectedTurnConfig => 'حذف تنظیم TURN';
 
   @override
   String get showMore => 'نمایش بیشتر';

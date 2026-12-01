@@ -84,7 +84,76 @@ class AppLocalizationsEn extends AppLocalizations {
       'Host a room or join one using its network address.';
 
   @override
+  String get voice => 'Voice';
+
+  @override
+  String get chat => 'Chat';
+
+  @override
   String get roomSettings => 'Room settings';
+
+  @override
+  String get roomName => 'Room name';
+
+  @override
+  String get username => 'Username';
+
+  @override
+  String get yourDisplayName => 'Your Display Name';
+
+  @override
+  String get chatHistory => 'Room history';
+
+  @override
+  String get noChatRoomHistory =>
+      'No chat rooms yet. Host or join one to see it here.';
+
+  @override
+  String get hostedRoom => 'Hosted';
+
+  @override
+  String get joinedRoom => 'Joined';
+
+  @override
+  String get sampleChatRoomOne => 'Design Team';
+
+  @override
+  String get sampleChatRoomTwo => 'Friends Room';
+
+  @override
+  String get sampleChatRoomThree => 'Weekly Chat';
+
+  @override
+  String get hostNewChatRoom => 'Host New Chat Room';
+
+  @override
+  String get joinChatRoom => 'Join Chat Room';
+
+  @override
+  String get roomLink => 'Room Link';
+
+  @override
+  String get roomLinkHint => 'e.g. 192.168.1.10:A7B9X2';
+
+  @override
+  String get invalidRoomLink =>
+      'Enter a valid Room Link in the format IP:ROOM_CODE.';
+
+  @override
+  String get invalidRoomCode => 'The room code must be 6 letters or numbers.';
+
+  @override
+  String get chatRoomApprovalPending =>
+      'Waiting for the host to approve your request...';
+
+  @override
+  String get copyRoomLink => 'Copy room link';
+
+  @override
+  String get roomLinkCopied => 'Room link copied';
+
+  @override
+  String get chatRoomDefault => 'Chat Room';
 
   @override
   String get hostIp => 'Host IP';
@@ -106,7 +175,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addTurnConfig => 'Add TURN Config';
 
   @override
-  String get deleteSelectedTurnConfig => 'Delete selected TURN config';
+  String get deleteSelectedTurnConfig => 'Delete config';
 
   @override
   String get showMore => 'Show More';

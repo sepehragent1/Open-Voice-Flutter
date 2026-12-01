@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:network_info_plus/network_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_web_socket/shelf_web_socket.dart';
@@ -13,6 +14,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../l10n/app_localizations.dart';
 import '../models/turn_config.dart';
 import 'app_settings.dart';
+import 'chat_room_link.dart';
 import 'sound_effects_service.dart';
 import 'system_notification_service.dart';
 import 'webrtc_service.dart';
@@ -67,6 +69,13 @@ class JoinRequest {
   final String name;
 }
 
+class ChatJoinRequest {
+  const ChatJoinRequest({required this.id, required this.displayName});
+
+  final String id;
+  final String displayName;
+}
+
 class ChatMessage {
   const ChatMessage({
     required this.id,
@@ -82,8 +91,8 @@ class ChatMessage {
   final DateTime timestamp;
   final bool isHistorical;
 
-  Map<String, dynamic> toJson() => {
-    'type': 'chat_message',
+  Map<String, dynamic> toJson({String type = 'chat_message'}) => {
+    'type': type,
     'id': id,
     'senderName': senderName,
     'text': text,
@@ -131,6 +140,20 @@ class SignalingException implements Exception {
   String toString() => message;
 }
 
+class _PendingChatJoin {
+  const _PendingChatJoin({
+    required this.id,
+    required this.displayName,
+    required this.guestId,
+    required this.channel,
+  });
+
+  final String id;
+  final String displayName;
+  final String guestId;
+  final WebSocketChannel channel;
+}
+
 class SignalingService extends ChangeNotifier {
   SignalingService({
     required SoundEffectsService soundEffects,
@@ -147,6 +170,10 @@ class SignalingService extends ChangeNotifier {
   static const _connectionTimeout = Duration(seconds: 5);
   static const _reconnectionWindow = Duration(seconds: 20);
   static const _qualityReportingInterval = Duration(seconds: 3);
+  static const _chatConnectionTimeout = Duration(seconds: 5);
+  static const _chatDefaultPort = 8080;
+  static const _roomCodeLength = 6;
+  static const _roomCodeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
   HttpServer? _server;
   WebSocketChannel? _clientChannel;
@@ -156,6 +183,25 @@ class SignalingService extends ChangeNotifier {
   final Map<String, RoomPeer> _disconnectedPeers = {};
   final Map<String, Timer> _disconnectedPeerTimers = {};
   final Map<String, String> _reconnectTokensByPeerId = {};
+  HttpServer? _chatServer;
+  WebSocketChannel? _chatClientChannel;
+  StreamSubscription<dynamic>? _chatClientSubscription;
+  final Map<WebSocketChannel, _PendingChatJoin> _pendingChatJoins = {};
+  final Map<WebSocketChannel, String> _chatClients = {};
+  final List<ChatMessage> _chatRoomMessages = [];
+  final Map<String, String> _chatTrustTokens = {};
+  Future<void> _chatHistoryWriteQueue = Future<void>.value();
+  Completer<bool>? _chatJoinCompleter;
+  String? _chatRoomName;
+  String? _chatRoomDescription;
+  String? _chatRoomAvatarUrl; // For later
+  
+  String? get chatRoomDescription => _chatRoomDescription;
+  String? _chatRoomIp;
+  int? _chatRoomPort;
+  String? _chatDisplayName;
+  String? _chatRoomCode;
+  bool _isChatRoomHost = false;
   final Set<String> _pendingPeerNotifications = {};
   final WebRtcService _webRtcService = WebRtcService();
   final SoundEffectsService _soundEffects;
@@ -166,6 +212,31 @@ class SignalingService extends ChangeNotifier {
   List<RoomPeer> get peers => List.unmodifiable(_peers);
   final List<ChatMessage> _chatMessages = [];
   List<ChatMessage> get chatMessages => List.unmodifiable(_chatMessages);
+  List<ChatMessage> get chatRoomMessages =>
+      List.unmodifiable(_chatRoomMessages);
+  bool get isInChatRoom => _chatServer != null || _chatClientChannel != null;
+  bool get isChatRoomHost => _isChatRoomHost;
+  String? get chatRoomName => _chatRoomName;
+  String? get chatRoomIp => _chatRoomIp;
+  int? get chatRoomPort => _chatRoomPort;
+  String? get chatRoomCode => _chatRoomCode;
+  String? get chatRoomLink {
+    final ip = _chatRoomIp;
+    final code = _chatRoomCode;
+    if (ip == null || code == null) return null;
+    return ChatRoomLink(
+      ip: ip,
+      port: _chatRoomPort ?? ChatRoomLink.legacyDefaultPort,
+      code: code,
+      name: _chatRoomName,
+    ).build();
+  }
+  List<ChatJoinRequest> get pendingChatJoinRequests => List.unmodifiable(
+    _pendingChatJoins.values.map(
+      (request) =>
+          ChatJoinRequest(id: request.id, displayName: request.displayName),
+    ),
+  );
   String get localDisplayName =>
       _isHost ? _hostDisplayName : _clientDisplayName ?? '';
   List<JoinRequest> get pendingJoinRequests =>
@@ -229,6 +300,7 @@ class SignalingService extends ChangeNotifier {
     required String displayName,
     TurnConfig? turnServer,
   }) async {
+    await leaveChatRoom();
     await leaveRoom();
     _isHost = true;
     _hostDisplayName = displayName;
@@ -282,6 +354,7 @@ class SignalingService extends ChangeNotifier {
     required String displayName,
     TurnConfig? turnServer,
   }) async {
+    await leaveChatRoom();
     await leaveRoom();
     _isHost = false;
     _hostIp = hostIp;
@@ -579,6 +652,712 @@ class SignalingService extends ChangeNotifier {
     } finally {
       notifyListeners();
     }
+  }
+
+  Future<String> hostChatRoom({
+    required String roomName,
+    required String displayName,
+    String? roomCode,
+  }) async {
+    final normalizedRoomName = roomName.trim();
+    final normalizedDisplayName = displayName.trim();
+    if (normalizedRoomName.isEmpty || normalizedRoomName.length > 80) {
+      throw const SignalingException(
+        'Room name must be between 1 and 80 characters.',
+      );
+    }
+    if (normalizedDisplayName.isEmpty || normalizedDisplayName.length > 40) {
+      throw const SignalingException(
+        'Name must be between 1 and 40 characters.',
+      );
+    }
+    await leaveChatRoom();
+    await leaveRoom();
+    _chatRoomName = normalizedRoomName;
+    _chatDisplayName = normalizedDisplayName;
+    _chatRoomPort = _chatDefaultPort;
+    _isChatRoomHost = true;
+
+    try {
+      _chatRoomCode = roomCode != null && _isValidChatRoomCode(roomCode)
+          ? roomCode
+          : _generateChatRoomCode();
+      await _loadChatTrustTokens(_chatRoomCode!);
+      await _loadChatRoomHistory(normalizedRoomName);
+      _chatRoomIp = await _findLocalIp();
+      final socketHandler = webSocketHandler(
+        _handleChatRoomConnection,
+        pingInterval: const Duration(seconds: 15),
+      );
+      final handler = const Pipeline().addHandler((request) {
+        if (request.url.path != 'ws') {
+          return Response.notFound('Not found');
+        }
+        return socketHandler(request);
+      });
+      _chatServer = await shelf_io.serve(
+        handler,
+        InternetAddress.anyIPv4,
+        _chatDefaultPort,
+      );
+      notifyListeners();
+      return chatRoomLink!;
+    } catch (error) {
+      await leaveChatRoom();
+      throw SignalingException('Could not start chat room: $error');
+    }
+  }
+
+  void updateChatRoomMetadata({String? name, String? description}) {
+    if (!_isChatRoomHost) return;
+    if (name != null && name.trim().isNotEmpty) {
+      _chatRoomName = name.trim();
+    }
+    if (description != null) {
+      _chatRoomDescription = description.trim();
+    }
+    _persistChatRoomHistory(); // Or create a specific save function for metadata
+    notifyListeners();
+  }
+
+  Future<void> joinChatRoom({
+    required String hostIp,
+    required String roomCode,
+    required String roomName,
+    required String displayName,
+    int port = _chatDefaultPort,
+  }) async {
+    final normalizedIp = hostIp.trim();
+    final normalizedRoomName = roomName.trim();
+    final normalizedDisplayName = displayName.trim();
+    final normalizedRoomCode = roomCode.trim().toUpperCase();
+    if (normalizedIp.isEmpty) {
+      throw const SignalingException('Enter the chat room host IP.');
+    }
+    if (normalizedRoomName.isEmpty || normalizedRoomName.length > 80) {
+      throw const SignalingException(
+        'Room name must be between 1 and 80 characters.',
+      );
+    }
+    if (normalizedDisplayName.isEmpty || normalizedDisplayName.length > 40) {
+      throw const SignalingException(
+        'Name must be between 1 and 40 characters.',
+      );
+    }
+    if (!_isValidChatRoomCode(normalizedRoomCode)) {
+      throw const SignalingException('Room code must contain 6 characters.');
+    }
+
+    await leaveChatRoom();
+    await leaveRoom();
+    final preferences = await SharedPreferences.getInstance();
+    final guestId = await _getOrCreateChatGuestId(preferences);
+    final trustToken = preferences.getString(
+      _chatGuestTrustPreferenceKey(normalizedIp, normalizedRoomCode),
+    );
+    await _loadChatRoomHistory(normalizedRoomName);
+    final channel = WebSocketChannel.connect(
+      Uri(
+        scheme: 'ws',
+        host: normalizedIp,
+        port: port,
+        path: '/ws',
+      ),
+    );
+    _chatClientChannel = channel;
+    _chatRoomName = normalizedRoomName;
+    _chatRoomIp = normalizedIp;
+    _chatRoomPort = port;
+    _chatRoomCode = normalizedRoomCode;
+    _chatDisplayName = normalizedDisplayName;
+    _isChatRoomHost = false;
+    final joined = Completer<bool>();
+    _chatJoinCompleter = joined;
+    _chatClientSubscription = channel.stream.listen(
+      (message) => unawaited(_handleChatRoomClientMessage(channel, message)),
+      onError: (Object error, StackTrace stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'receiving chat room data');
+        if (!joined.isCompleted) joined.complete(false);
+      },
+      onDone: () {
+        if (!joined.isCompleted) joined.complete(false);
+        if (identical(_chatClientChannel, channel)) {
+          _chatClientChannel = null;
+          notifyListeners();
+        }
+      },
+    );
+
+    try {
+      await channel.ready.timeout(_chatConnectionTimeout);
+      channel.sink.add(
+        jsonEncode({
+          'type': 'join_request',
+          'roomName': normalizedRoomName,
+          'room_code': normalizedRoomCode,
+          'display_name': normalizedDisplayName,
+          'guest_id': guestId,
+          'trust_token': trustToken,
+        }),
+      );
+      final accepted = await joined.future;
+      if (!accepted) {
+        throw const SignalingException(
+          'The chat host rejected the request or closed the connection.',
+        );
+      }
+      notifyListeners();
+    } catch (error) {
+      if (identical(_chatClientChannel, channel)) {
+        await leaveChatRoom();
+      }
+      if (error is SignalingException) rethrow;
+      throw SignalingException('Could not join chat room: $error');
+    } finally {
+      if (identical(_chatJoinCompleter, joined)) {
+        _chatJoinCompleter = null;
+      }
+    }
+  }
+
+  Future<void> leaveChatRoom() async {
+    final server = _chatServer;
+    _chatServer = null;
+    if (server != null) {
+      final clients = _chatClients.keys.toList();
+      for (final request in _pendingChatJoins.values) {
+        try {
+          request.channel.sink.add(jsonEncode({'type': 'chat_room_closed'}));
+          await request.channel.sink.close(WebSocketStatus.goingAway);
+        } catch (error, stackTrace) {
+          _reportChatRoomError(
+            error,
+            stackTrace,
+            'closing a pending chat join',
+          );
+        }
+      }
+      _pendingChatJoins.clear();
+      for (final client in clients) {
+        try {
+          client.sink.add(jsonEncode({'type': 'chat_room_closed'}));
+          await client.sink.close(WebSocketStatus.goingAway);
+        } catch (error, stackTrace) {
+          _reportChatRoomError(error, stackTrace, 'closing a chat client');
+        }
+      }
+      _chatClients.clear();
+      try {
+        await server.close(force: true);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'closing the chat server');
+      }
+    }
+
+    final subscription = _chatClientSubscription;
+    _chatClientSubscription = null;
+    try {
+      await subscription?.cancel();
+    } catch (error, stackTrace) {
+      _reportChatRoomError(error, stackTrace, 'cancelling the chat listener');
+    }
+    final channel = _chatClientChannel;
+    _chatClientChannel = null;
+    if (channel != null) {
+      try {
+        await channel.sink.close(WebSocketStatus.goingAway);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'closing the chat connection');
+      }
+    }
+    final completer = _chatJoinCompleter;
+    _chatJoinCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(false);
+    }
+    _chatRoomName = null;
+    _chatRoomIp = null;
+    _chatRoomPort = null;
+    _chatDisplayName = null;
+    _chatRoomCode = null;
+    _isChatRoomHost = false;
+    _chatRoomMessages.clear();
+    _chatTrustTokens.clear();
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> sendChatText(String text) async {
+    final messageText = text.trim();
+    if (messageText.isEmpty) return;
+    if (messageText.length > 2000) {
+      throw const SignalingException('Chat message is too long.');
+    }
+    final roomName = _chatRoomName;
+    final displayName = _chatDisplayName;
+    if (roomName == null || displayName == null || !isInChatRoom) {
+      throw const SignalingException(
+        'Join a chat room before sending messages.',
+      );
+    }
+
+    final channel = _chatClientChannel;
+    final message = ChatMessage(
+      id: _nextChatMessageId(),
+      senderName: displayName,
+      text: messageText,
+      timestamp: DateTime.now(),
+    );
+    await _recordChatRoomMessage(message);
+    final payload = jsonEncode(message.toJson(type: 'chat_text'));
+    if (_isChatRoomHost) {
+      _broadcastChatText(payload);
+      return;
+    }
+    if (channel == null) {
+      _chatRoomMessages.removeWhere((item) => item.id == message.id);
+      notifyListeners();
+      throw const SignalingException('The chat connection is not available.');
+    }
+    try {
+      channel.sink.add(payload);
+    } catch (error) {
+      _chatRoomMessages.removeWhere((item) => item.id == message.id);
+      await _persistChatRoomHistory();
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  void _handleChatRoomConnection(WebSocketChannel channel, String? protocol) {
+    channel.stream.listen(
+      (message) => unawaited(_handleChatRoomHostMessage(channel, message)),
+      onError: (Object error, StackTrace stackTrace) {
+        _reportChatRoomError(
+          error,
+          stackTrace,
+          'receiving a chat client message',
+        );
+        _pendingChatJoins.remove(channel);
+        _chatClients.remove(channel);
+      },
+      onDone: () {
+        final removedRequest = _pendingChatJoins.remove(channel);
+        _chatClients.remove(channel);
+        if (removedRequest != null && !_disposed) notifyListeners();
+      },
+    );
+  }
+
+  Future<void> _handleChatRoomHostMessage(
+    WebSocketChannel channel,
+    dynamic message,
+  ) async {
+    try {
+      if (message is! String) {
+        _sendProtocolError(channel, 'Messages must be JSON text.');
+        return;
+      }
+      final decoded = jsonDecode(message);
+      if (decoded is! Map<String, dynamic>) {
+        _sendProtocolError(channel, 'Expected a JSON object.');
+        return;
+      }
+      if (!_chatClients.containsKey(channel)) {
+        if (_pendingChatJoins.containsKey(channel)) return;
+        if (decoded['type'] != 'join_request') {
+          _sendProtocolError(channel, 'Expected a join_request message.');
+          return;
+        }
+        final requestedRoomName = decoded['roomName'];
+        final requestedRoomCode = decoded['room_code'];
+        final requestedName = decoded['display_name'];
+        final guestIdValue = decoded['guest_id'];
+        final trustTokenValue = decoded['trust_token'];
+        final name = requestedName is String ? requestedName.trim() : '';
+        if (requestedRoomName != _chatRoomName ||
+            requestedRoomCode != _chatRoomCode ||
+            guestIdValue is! String ||
+            !RegExp(r'^[a-f0-9]{64}$').hasMatch(guestIdValue) ||
+            name.isEmpty ||
+            name.length > 40) {
+          _sendProtocolError(
+            channel,
+            'Invalid chat room name or display name.',
+          );
+          await channel.sink.close(WebSocketStatus.policyViolation);
+          return;
+        }
+        final trustToken = _chatTrustTokens[guestIdValue];
+        if (trustToken != null &&
+            trustTokenValue is String &&
+            trustTokenValue == trustToken) {
+          _approveChatClient(
+            channel,
+            displayName: name,
+            trustToken: trustToken,
+          );
+        } else {
+          final request = _PendingChatJoin(
+            id: 'chat-request-${++_requestSequence}',
+            displayName: name,
+            guestId: guestIdValue,
+            channel: channel,
+          );
+          _pendingChatJoins[channel] = request;
+          channel.sink.add(jsonEncode({'type': 'chat_approval_pending'}));
+          notifyListeners();
+        }
+        return;
+      }
+      if (decoded['type'] != 'chat_text') {
+        _sendProtocolError(channel, 'Unknown chat room message.');
+        return;
+      }
+      final id = decoded['id'];
+      final text = decoded['text'];
+      final timestamp = decoded['timestamp'];
+      if (id is! String ||
+          id.isEmpty ||
+          text is! String ||
+          text.trim().isEmpty ||
+          text.length > 2000 ||
+          timestamp is! String) {
+        _sendProtocolError(channel, 'Invalid chat message.');
+        return;
+      }
+      final parsedTimestamp = DateTime.tryParse(timestamp);
+      if (parsedTimestamp == null) {
+        _sendProtocolError(channel, 'Invalid chat message timestamp.');
+        return;
+      }
+      final chatMessage = ChatMessage(
+        id: id,
+        senderName: _chatClients[channel]!,
+        text: text.trim(),
+        timestamp: parsedTimestamp,
+      );
+      await _recordChatRoomMessage(chatMessage);
+      _broadcastChatText(jsonEncode(chatMessage.toJson(type: 'chat_text')));
+    } catch (error, stackTrace) {
+      _reportChatRoomError(error, stackTrace, 'handling a chat client message');
+      try {
+        channel.sink.add(
+          jsonEncode({
+            'type': 'error',
+            'message': 'Could not process or save the chat message.',
+          }),
+        );
+      } catch (sendError, sendStackTrace) {
+        _reportChatRoomError(
+          sendError,
+          sendStackTrace,
+          'notifying a client about a chat message failure',
+        );
+      }
+    }
+  }
+
+  Future<void> approveChatJoinRequest(String requestId) async {
+    final request = _pendingChatJoins.values
+        .where((pending) => pending.id == requestId)
+        .firstOrNull;
+    if (request == null) return;
+    final code = _chatRoomCode;
+    if (code == null) {
+      throw StateError('Cannot approve a join without an active room code.');
+    }
+
+    final trustToken = _generateTrustToken();
+    _chatTrustTokens[request.guestId] = trustToken;
+    await _saveChatTrustTokens(code);
+    if (!_pendingChatJoins.containsKey(request.channel)) return;
+    _pendingChatJoins.remove(request.channel);
+    _approveChatClient(
+      request.channel,
+      displayName: request.displayName,
+      trustToken: trustToken,
+    );
+    notifyListeners();
+  }
+
+  Future<void> rejectChatJoinRequest(String requestId) async {
+    final request = _pendingChatJoins.values
+        .where((pending) => pending.id == requestId)
+        .firstOrNull;
+    if (request == null) return;
+    _pendingChatJoins.remove(request.channel);
+    try {
+      request.channel.sink.add(jsonEncode({'type': 'chat_rejected'}));
+      await request.channel.sink.close(WebSocketStatus.policyViolation);
+    } catch (error, stackTrace) {
+      _reportChatRoomError(error, stackTrace, 'rejecting a chat join request');
+    }
+    notifyListeners();
+  }
+
+  void _approveChatClient(
+    WebSocketChannel channel, {
+    required String displayName,
+    required String trustToken,
+  }) {
+    _chatClients[channel] = displayName;
+    channel.sink.add(
+      jsonEncode({'type': 'chat_joined', 'trust_token': trustToken}),
+    );
+    for (final chatMessage in _chatRoomMessages) {
+      channel.sink.add(
+        jsonEncode(chatMessage.toJson(type: 'chat_text')..['history'] = true),
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> _handleChatRoomClientMessage(
+    WebSocketChannel channel,
+    dynamic message,
+  ) async {
+    if (!identical(channel, _chatClientChannel)) return;
+    try {
+      if (message is! String) {
+        throw const FormatException('Chat server sent non-text data.');
+      }
+      final decoded = jsonDecode(message);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Chat server sent invalid data.');
+      }
+      switch (decoded['type']) {
+        case 'chat_joined':
+          final trustToken = decoded['trust_token'];
+          final roomCode = _chatRoomCode;
+          final roomIp = _chatRoomIp;
+          if (trustToken is! String ||
+              trustToken.isEmpty ||
+              roomCode == null ||
+              roomIp == null) {
+            throw const FormatException(
+              'Chat host sent invalid approval credentials.',
+            );
+          }
+          final preferences = await SharedPreferences.getInstance();
+          final stored = await preferences.setString(
+            _chatGuestTrustPreferenceKey(roomIp, roomCode),
+            trustToken,
+          );
+          if (!stored) {
+            throw StateError('The chat trust token could not be saved.');
+          }
+          final completer = _chatJoinCompleter;
+          if (completer != null && !completer.isCompleted) {
+            completer.complete(true);
+          }
+          notifyListeners();
+          break;
+        case 'chat_approval_pending':
+          notifyListeners();
+          break;
+        case 'chat_rejected':
+          final completer = _chatJoinCompleter;
+          if (completer != null && !completer.isCompleted) {
+            completer.complete(false);
+          }
+          break;
+        case 'chat_text':
+          await _recordChatRoomMessage(
+            ChatMessage.fromJson(
+              decoded,
+              isHistorical: decoded['history'] == true,
+            ),
+          );
+          break;
+        case 'chat_room_closed':
+          _chatClientChannel = null;
+          notifyListeners();
+          break;
+        case 'error':
+          final error = decoded['message'];
+          final completer = _chatJoinCompleter;
+          if (completer != null && !completer.isCompleted) {
+            completer.complete(false);
+          }
+          _setError(error is String ? error : 'Chat room request failed.');
+          break;
+        default:
+          throw const FormatException('Chat server sent an unknown message.');
+      }
+    } catch (error, stackTrace) {
+      _reportChatRoomError(
+        error,
+        stackTrace,
+        'processing a chat server message',
+      );
+      final completer = _chatJoinCompleter;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(false);
+      }
+      _setError('Could not process the chat server response: $error');
+    }
+  }
+
+  Future<void> _loadChatRoomHistory(String roomName) async {
+    _chatRoomMessages.clear();
+    final preferences = await SharedPreferences.getInstance();
+    final encoded = preferences.getString('chat_history_$roomName');
+    if (encoded == null) return;
+    final decoded = jsonDecode(encoded);
+    if (decoded is! List ||
+        decoded.any((item) => item is! Map<String, dynamic>)) {
+      throw const FormatException('Saved chat history is invalid.');
+    }
+    final loaded = decoded
+        .cast<Map<String, dynamic>>()
+        .map((item) => ChatMessage.fromJson(item));
+    final uniqueById = <String, ChatMessage>{
+      for (final message in loaded) message.id: message,
+    };
+    final messages = uniqueById.values.toList()
+      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    _chatRoomMessages.addAll(messages);
+    notifyListeners();
+  }
+
+  bool _isValidChatRoomCode(String code) =>
+      code.length == _roomCodeLength &&
+      code.split('').every(_roomCodeAlphabet.contains);
+
+  String _generateChatRoomCode() {
+    final random = math.Random.secure();
+    return List<String>.generate(
+      _roomCodeLength,
+      (_) => _roomCodeAlphabet[random.nextInt(_roomCodeAlphabet.length)],
+    ).join();
+  }
+
+  String _generateTrustToken() {
+    final random = math.Random.secure();
+    return List<String>.generate(
+      32,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
+  String _chatTrustPreferenceKey(String roomCode) =>
+      'chat_trust_tokens_$roomCode';
+
+  String _chatGuestTrustPreferenceKey(String hostIp, String roomCode) =>
+      'chat_trust_${hostIp}_$roomCode';
+
+  Future<String> _getOrCreateChatGuestId(SharedPreferences preferences) async {
+    final existing = preferences.getString('chat_guest_id');
+    if (existing != null && existing.isNotEmpty) return existing;
+    final guestId = _generateTrustToken();
+    final saved = await preferences.setString('chat_guest_id', guestId);
+    if (!saved) throw StateError('The chat guest identity could not be saved.');
+    return guestId;
+  }
+
+  Future<void> _loadChatTrustTokens(String roomCode) async {
+    _chatTrustTokens.clear();
+    final preferences = await SharedPreferences.getInstance();
+    final encoded = preferences.getString(_chatTrustPreferenceKey(roomCode));
+    if (encoded == null) return;
+    final decoded = jsonDecode(encoded);
+    if (decoded is! Map<String, dynamic> ||
+        decoded.entries.any(
+          (entry) => entry.key.isEmpty || entry.value is! String,
+        )) {
+      throw const FormatException('Saved chat trust data is invalid.');
+    }
+    _chatTrustTokens.addAll(decoded.cast<String, String>());
+  }
+
+  Future<void> _saveChatTrustTokens(String roomCode) async {
+    final preferences = await SharedPreferences.getInstance();
+    final saved = await preferences.setString(
+      _chatTrustPreferenceKey(roomCode),
+      jsonEncode(_chatTrustTokens),
+    );
+    if (!saved) throw StateError('Chat trust data could not be saved.');
+  }
+
+  String _nextChatMessageId() {
+    ++_chatSequence;
+    final random = math.Random.secure();
+    final entropy = List<String>.generate(
+      8,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    final origin = _isChatRoomHost ? 'host' : 'guest';
+    return '$origin-${DateTime.now().microsecondsSinceEpoch}-$_chatSequence-$entropy';
+  }
+
+  Future<void> _recordChatRoomMessage(ChatMessage message) async {
+    final existingIndex = _chatRoomMessages.indexWhere(
+      (item) => item.id == message.id,
+    );
+    if (existingIndex == -1) {
+      final insertIndex = _chatRoomMessages.indexWhere(
+        (item) => item.timestamp.isAfter(message.timestamp),
+      );
+      if (insertIndex == -1) {
+        _chatRoomMessages.add(message);
+      } else {
+        _chatRoomMessages.insert(insertIndex, message);
+      }
+    } else {
+      _chatRoomMessages[existingIndex] = message;
+    }
+    if (!_disposed) notifyListeners();
+    await _persistChatRoomHistory();
+  }
+
+  Future<void> _persistChatRoomHistory() async {
+    final roomName = _chatRoomName;
+    if (roomName == null) return;
+    final encoded = jsonEncode(
+      _chatRoomMessages
+          .map((message) => message.toJson(type: 'chat_text'))
+          .toList(),
+    );
+    final write = _chatHistoryWriteQueue.then((_) async {
+      final preferences = await SharedPreferences.getInstance();
+      final saved = await preferences.setString(
+        'chat_history_$roomName',
+        encoded,
+      );
+      if (!saved) throw StateError('Chat history could not be saved.');
+    });
+    _chatHistoryWriteQueue = write.catchError((
+      Object error,
+      StackTrace stackTrace,
+    ) {
+      _reportChatRoomError(error, stackTrace, 'saving chat history');
+    });
+    await write;
+  }
+
+  void _broadcastChatText(String payload) {
+    for (final channel in _chatClients.keys.toList()) {
+      try {
+        channel.sink.add(payload);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'broadcasting chat text');
+      }
+    }
+  }
+
+  void _reportChatRoomError(
+    Object error,
+    StackTrace stackTrace,
+    String action,
+  ) {
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'Open Voice chat',
+        context: ErrorDescription('while $action'),
+      ),
+    );
   }
 
   Future<void> leaveRoom() async {
@@ -1882,6 +2661,12 @@ class SignalingService extends ChangeNotifier {
     void recordCleanupError(Object error, StackTrace stackTrace) {
       cleanupError ??= error;
       cleanupStackTrace ??= stackTrace;
+    }
+
+    try {
+      await leaveChatRoom();
+    } catch (error, stackTrace) {
+      recordCleanupError(error, stackTrace);
     }
 
     _reconnectDeadlineTimer?.cancel();

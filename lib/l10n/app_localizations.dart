@@ -218,11 +218,143 @@ abstract class AppLocalizations {
   /// **'Host a room or join one using its network address.'**
   String get homeDescription;
 
+  /// No description provided for @voice.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice'**
+  String get voice;
+
+  /// No description provided for @chat.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat'**
+  String get chat;
+
   /// No description provided for @roomSettings.
   ///
   /// In en, this message translates to:
   /// **'Room settings'**
   String get roomSettings;
+
+  /// No description provided for @roomName.
+  ///
+  /// In en, this message translates to:
+  /// **'Room name'**
+  String get roomName;
+
+  /// No description provided for @username.
+  ///
+  /// In en, this message translates to:
+  /// **'Username'**
+  String get username;
+
+  /// No description provided for @yourDisplayName.
+  ///
+  /// In en, this message translates to:
+  /// **'Your Display Name'**
+  String get yourDisplayName;
+
+  /// No description provided for @chatHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Room history'**
+  String get chatHistory;
+
+  /// No description provided for @noChatRoomHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'No chat rooms yet. Host or join one to see it here.'**
+  String get noChatRoomHistory;
+
+  /// No description provided for @hostedRoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Hosted'**
+  String get hostedRoom;
+
+  /// No description provided for @joinedRoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Joined'**
+  String get joinedRoom;
+
+  /// No description provided for @sampleChatRoomOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Design Team'**
+  String get sampleChatRoomOne;
+
+  /// No description provided for @sampleChatRoomTwo.
+  ///
+  /// In en, this message translates to:
+  /// **'Friends Room'**
+  String get sampleChatRoomTwo;
+
+  /// No description provided for @sampleChatRoomThree.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekly Chat'**
+  String get sampleChatRoomThree;
+
+  /// No description provided for @hostNewChatRoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Host New Chat Room'**
+  String get hostNewChatRoom;
+
+  /// No description provided for @joinChatRoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Join Chat Room'**
+  String get joinChatRoom;
+
+  /// No description provided for @roomLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Room Link'**
+  String get roomLink;
+
+  /// No description provided for @roomLinkHint.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. 192.168.1.10:A7B9X2'**
+  String get roomLinkHint;
+
+  /// No description provided for @invalidRoomLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid Room Link in the format IP:ROOM_CODE.'**
+  String get invalidRoomLink;
+
+  /// No description provided for @invalidRoomCode.
+  ///
+  /// In en, this message translates to:
+  /// **'The room code must be 6 letters or numbers.'**
+  String get invalidRoomCode;
+
+  /// No description provided for @chatRoomApprovalPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for the host to approve your request...'**
+  String get chatRoomApprovalPending;
+
+  /// No description provided for @copyRoomLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy room link'**
+  String get copyRoomLink;
+
+  /// No description provided for @roomLinkCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Room link copied'**
+  String get roomLinkCopied;
+
+  /// No description provided for @chatRoomDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat Room'**
+  String get chatRoomDefault;
 
   /// No description provided for @hostIp.
   ///
@@ -263,7 +395,7 @@ abstract class AppLocalizations {
   /// No description provided for @deleteSelectedTurnConfig.
   ///
   /// In en, this message translates to:
-  /// **'Delete selected TURN config'**
+  /// **'Delete config'**
   String get deleteSelectedTurnConfig;
 
   /// No description provided for @showMore.

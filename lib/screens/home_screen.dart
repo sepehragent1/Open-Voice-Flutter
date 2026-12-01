@@ -12,7 +12,58 @@ import '../models/turn_config.dart';
 import '../widgets/turn_config_dialog.dart';
 import 'settings_screen.dart';
 import 'room_screen.dart';
+import 'chat_room_screen.dart';
 import '../services/signaling_service.dart';
+import '../services/chat_room_link.dart';
+
+class _SavedChatRoom {
+  const _SavedChatRoom({
+    required this.roomName,
+    required this.roomLink,
+    required this.isHost,
+    this.description,
+    this.avatar,
+  });
+
+  final String roomName;
+  final String roomLink;
+  final bool isHost;
+  final String? description;
+  final String? avatar;
+
+  Map<String, Object> toJson() => {
+    'roomName': roomName,
+    'roomLink': roomLink,
+    'isHost': isHost,
+    if (description != null) 'description': description!,
+    if (avatar != null) 'avatar': avatar!,
+  };
+
+  factory _SavedChatRoom.fromJson(Map<String, dynamic> json) {
+    final roomName = json['roomName'];
+    final roomLink = json['roomLink'];
+    final isHost = json['isHost'];
+    if (roomName is! String ||
+        roomName.trim().isEmpty ||
+        roomLink is! String ||
+        ChatRoomLink.tryParse(roomLink) == null ||
+        isHost is! bool) {
+      throw const FormatException('Invalid saved chat room.');
+    }
+    final description = json['description'];
+    final avatar = json['avatar'];
+    return _SavedChatRoom(
+      roomName: roomName,
+      roomLink: roomLink,
+      isHost: isHost,
+      description:
+          description is String && description.trim().isNotEmpty
+          ? description.trim()
+          : null,
+      avatar: avatar is String && avatar.trim().isNotEmpty ? avatar : null,
+    );
+  }
+}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -25,16 +76,21 @@ class _HomeScreenState extends State<HomeScreen> {
   final _hostIpController = TextEditingController();
   final _hostIpFocusNode = FocusNode();
   final _portController = TextEditingController(text: '8080');
+  final _chatRoomNameController = TextEditingController();
+  final _chatRoomLinkController = TextEditingController();
   static const _legacySavedIpsPreferenceKey = 'saved_ips';
   static const _maxSavedIps = 5;
   String get _savedIpsPreferenceKey => 'saved_ips_${Platform.operatingSystem}';
   String get _legacySavedIpsCleanupKey =>
       'saved_ips_legacy_cleanup_done_${Platform.operatingSystem}';
   bool _isStartingRoom = false;
+  bool _isJoiningChatRoom = false;
+  bool _isChatMode = false;
   bool _isLoadingUsername = true;
   bool _showAllTurnConfigs = false;
   String? _displayName;
   List<String> _savedIps = const [];
+  List<_SavedChatRoom> _savedChatRooms = const [];
   List<TurnConfig> _turnConfigs = const [];
   int? _selectedTurnConfigIndex;
 
@@ -49,6 +105,8 @@ class _HomeScreenState extends State<HomeScreen> {
     _hostIpController.dispose();
     _hostIpFocusNode.dispose();
     _portController.dispose();
+    _chatRoomNameController.dispose();
+    _chatRoomLinkController.dispose();
     super.dispose();
   }
 
@@ -56,6 +114,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final preferences = await SharedPreferences.getInstance();
       await _loadSavedIps(preferences);
+      await _loadChatRooms(preferences);
       await _loadTurnConfigs(preferences);
       final savedName = preferences.getString('display_name')?.trim();
       if (savedName != null && savedName.isNotEmpty) {
@@ -137,6 +196,164 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _loadChatRooms(SharedPreferences preferences) async {
+    try {
+      final savedEntries = preferences.getStringList('saved_chat_rooms') ?? [];
+      final rooms = savedEntries.map((encoded) {
+        final decoded = jsonDecode(encoded);
+        if (decoded is! Map<String, dynamic>) {
+          throw const FormatException('Expected a saved chat room object.');
+        }
+        return _SavedChatRoom.fromJson(decoded);
+      }).toList();
+      if (mounted) setState(() => _savedChatRooms = rooms);
+    } catch (error) {
+      if (mounted) _showError(error);
+    }
+  }
+
+  Future<void> _rememberChatRoom(_SavedChatRoom room) async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final updatedRooms = [
+        room,
+        ..._savedChatRooms.where(
+          (saved) =>
+              saved.roomName != room.roomName ||
+              saved.roomLink != room.roomLink,
+        ),
+      ].take(20).toList();
+      final saved = await preferences.setStringList(
+        'saved_chat_rooms',
+        updatedRooms.map((saved) => jsonEncode(saved.toJson())).toList(),
+      );
+      if (!saved) throw StateError('The chat room could not be saved.');
+      if (mounted) setState(() => _savedChatRooms = updatedRooms);
+    } catch (error) {
+      if (mounted) _showError(error);
+    }
+  }
+
+  Future<void> _hostChatRoom({_SavedChatRoom? savedRoom}) async {
+    final roomName = savedRoom?.roomName ?? _chatRoomNameController.text.trim();
+    final displayName = _displayName?.trim() ?? '';
+    if (roomName.isEmpty || displayName.isEmpty) {
+      if (mounted && roomName.isEmpty) {
+        _showError(const SignalingException('Enter a room name.'));
+      } else if (mounted && displayName.isEmpty) {
+        _showError(const SignalingException('Enter your display name.'));
+      }
+      return;
+    }
+    if (_isStartingRoom) return;
+    setState(() => _isStartingRoom = true);
+    final signaling = context.read<SignalingService>();
+    try {
+      final roomLink = await signaling.hostChatRoom(
+        roomName: roomName,
+        displayName: displayName,
+      );
+      await _rememberChatRoom(
+        _SavedChatRoom(roomName: roomName, roomLink: roomLink, isHost: true),
+      );
+      if (!mounted) return;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChatRoomScreen(
+            roomName: roomName,
+            username: displayName,
+            roomLink: roomLink,
+            isHost: true,
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) _showError(error);
+    } finally {
+      if (mounted) setState(() => _isStartingRoom = false);
+    }
+  }
+
+  Future<void> _joinChatRoom({_SavedChatRoom? savedRoom}) async {
+    final roomName = savedRoom?.roomName ?? _chatRoomNameController.text.trim();
+    final displayName = _displayName?.trim() ?? '';
+    final roomLink = (savedRoom?.roomLink ?? _chatRoomLinkController.text)
+        .trim()
+        .toUpperCase();
+    final linkParts = roomLink.split(':');
+    if (roomName.isEmpty || displayName.isEmpty || linkParts.length != 2) {
+      if (mounted && roomName.isEmpty) {
+        _showError(const SignalingException('Enter a room name.'));
+      } else if (mounted && displayName.isEmpty) {
+        _showError(const SignalingException('Enter your display name.'));
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppLocalizations.of(context)!.invalidRoomLink),
+          ),
+        );
+      }
+      return;
+    }
+    final hostIp = linkParts[0];
+    final roomCode = linkParts[1];
+    if (!_isValidIpv4(hostIp)) {
+      final l10n = AppLocalizations.of(context)!;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(l10n.enterValidIpv4)));
+      return;
+    }
+    if (!RegExp(r'^[A-HJ-NP-Z2-9]{6}$').hasMatch(roomCode)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppLocalizations.of(context)!.invalidRoomCode)),
+      );
+      return;
+    }
+    if (_isStartingRoom) return;
+    setState(() {
+      _isStartingRoom = true;
+      _isJoiningChatRoom = true;
+    });
+    final signaling = context.read<SignalingService>();
+    try {
+      await signaling.joinChatRoom(
+        hostIp: hostIp,
+        roomCode: roomCode,
+        roomName: roomName,
+        displayName: displayName,
+      );
+      await _rememberChatRoom(
+        _SavedChatRoom(roomName: roomName, roomLink: roomLink, isHost: false),
+      );
+      if (!mounted) return;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChatRoomScreen(
+            roomName: roomName,
+            username: displayName,
+            roomLink: roomLink,
+            isHost: false,
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) _showError(error);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isStartingRoom = false;
+          _isJoiningChatRoom = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _openSavedChatRoom(_SavedChatRoom room) {
+    // Always join the existing room using the saved link.
+    // Never call _hostChatRoom here, as it creates a new session.
+    return _joinChatRoom(savedRoom: room);
+  }
+
   Future<void> _loadTurnConfigs(SharedPreferences preferences) async {
     final encodedConfigs = preferences.getString('turn_configs');
     var configs = <TurnConfig>[];
@@ -185,7 +402,9 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
       if (!mounted || name == null) return;
-      setState(() => _displayName = name);
+      setState(() {
+        _displayName = name;
+      });
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -449,6 +668,51 @@ class _HomeScreenState extends State<HomeScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Widget _buildModeOption({
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          decoration: BoxDecoration(
+            color: selected ? colorScheme.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 20,
+                color: selected
+                    ? colorScheme.onPrimary
+                    : colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: selected
+                      ? colorScheme.onPrimary
+                      : colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -458,18 +722,37 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         leadingWidth: 72,
         leading: Padding(
-          padding: const EdgeInsetsDirectional.only(start: 16, top: 8),
+          padding: const EdgeInsetsDirectional.only(
+            start: 16,
+            top: 6,
+            bottom: 6,
+          ),
           child: InkWell(
             customBorder: const CircleBorder(),
             onTap: _isLoadingUsername ? null : _editDisplayName,
             child: CircleAvatar(
-              backgroundColor: colorScheme.primaryContainer,
-              foregroundColor: colorScheme.onPrimaryContainer,
+              backgroundColor: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.indigo.shade700
+                  : Colors.indigo.shade100,
+              foregroundColor: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.white
+                  : Colors.indigo.shade900,
               child: const Icon(Icons.person),
             ),
           ),
         ),
-        title: Text(l10n.appTitle),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.graphic_eq_rounded,
+              size: 28,
+              color: colorScheme.primary,
+            ),
+            const SizedBox(width: 8),
+            Text(l10n.appTitle),
+          ],
+        ),
         centerTitle: true,
         actions: [
           IconButton(
@@ -481,286 +764,577 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Icon(
-                    Icons.graphic_eq_rounded,
-                    size: 64,
-                    color: colorScheme.primary,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    _displayName == null
-                        ? l10n.homeTagline
-                        : l10n.welcomeUser(_displayName!),
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.headlineMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    l10n.homeDescription,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyLarge
-                        ?.copyWith(color: colorScheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 32),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            l10n.roomSettings,
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          const SizedBox(height: 16),
-                          RawAutocomplete<String>(
-                            textEditingController: _hostIpController,
-                            focusNode: _hostIpFocusNode,
-                            optionsBuilder: (textEditingValue) {
-                              final query = textEditingValue.text.trim();
-                              if (query.isEmpty) return _savedIps;
-                              return _savedIps.where(
-                                (ip) => ip.toLowerCase().contains(
-                                  query.toLowerCase(),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth > 600;
+
+          return SafeArea(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const SizedBox(height: 12),
+                      Text(
+                        _displayName == null
+                            ? l10n.homeTagline
+                            : l10n.welcomeUser(_displayName!),
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.headlineMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        l10n.homeDescription,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyLarge
+                            ?.copyWith(color: colorScheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 24),
+                      Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Row(
+                          children: [
+                            _buildModeOption(
+                              icon: Icons.mic_rounded,
+                              label: l10n.voice,
+                              selected: !_isChatMode,
+                              onTap: () => setState(() => _isChatMode = false),
+                            ),
+                            _buildModeOption(
+                              icon: Icons.chat_rounded,
+                              label: l10n.chat,
+                              selected: _isChatMode,
+                              onTap: () => setState(() => _isChatMode = true),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+
+                      if (_isChatMode) ...[
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  l10n.roomSettings,
+                                  style: Theme.of(context).textTheme.titleLarge,
                                 ),
-                              );
-                            },
-                            onSelected: (ip) {
-                              _hostIpController
-                                ..text = ip
-                                ..selection = TextSelection.collapsed(
-                                  offset: ip.length,
-                                );
-                              FocusScope.of(context).unfocus();
-                            },
-                            fieldViewBuilder:
-                                (
-                                  context,
-                                  textEditingController,
-                                  focusNode,
-                                  onFieldSubmitted,
-                                ) => TextField(
-                                  controller: textEditingController,
-                                  focusNode: focusNode,
-                                  keyboardType: TextInputType.number,
-                                  textInputAction: TextInputAction.next,
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.allow(
-                                      RegExp(r'[0-9.]'),
-                                    ),
-                                  ],
+                                const SizedBox(height: 16),
+                                TextField(
+                                  controller: _chatRoomNameController,
+                                  textCapitalization:
+                                      TextCapitalization.sentences,
                                   decoration: InputDecoration(
-                                    labelText: l10n.hostIp,
-                                    hintText: l10n.hostIpHint,
+                                    labelText: l10n.roomName,
                                     prefixIcon: const Icon(
-                                      Icons.computer_rounded,
+                                      Icons.forum_outlined,
                                     ),
                                   ),
-                                  onSubmitted: (_) => onFieldSubmitted(),
                                 ),
-                            optionsViewBuilder: (context, onSelected, options) {
-                              final ips = options.toList();
-                              return Align(
-                                alignment: AlignmentDirectional.topStart,
-                                child: Material(
-                                  elevation: 4,
-                                  borderRadius: BorderRadius.circular(12),
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxHeight: 220,
+                                const SizedBox(height: 16),
+                                TextField(
+                                  controller: _chatRoomLinkController,
+                                  textCapitalization:
+                                      TextCapitalization.characters,
+                                  decoration: InputDecoration(
+                                    labelText: l10n.roomLink,
+                                    hintText: l10n.roomLinkHint,
+                                    prefixIcon: const Icon(Icons.link_rounded),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  l10n.chatHistory,
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                ),
+                                const SizedBox(height: 8),
+                                if (_savedChatRooms.isEmpty)
+                                  Text(
+                                    l10n.noChatRoomHistory,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                for (final room in _savedChatRooms)
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: CircleAvatar(
+                                      child: Icon(
+                                        room.isHost
+                                            ? Icons.wifi_tethering_rounded
+                                            : Icons.forum_rounded,
+                                      ),
                                     ),
-                                    child: ListView.builder(
-                                      padding: EdgeInsets.zero,
-                                      shrinkWrap: true,
-                                      itemCount: ips.length,
-                                      itemBuilder: (context, index) {
-                                        final ip = ips[index];
-                                        return ListTile(
-                                          dense: true,
-                                          leading: const Icon(
+                                    title: Text(room.roomName),
+                                    subtitle: Text(
+                                      '${room.isHost ? l10n.hostedRoom : l10n.joinedRoom} · ${room.roomLink}',
+                                    ),
+                                    onTap: _isStartingRoom
+                                        ? null
+                                        : () => _openSavedChatRoom(room),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed:
+                                    _isStartingRoom ||
+                                        _isLoadingUsername ||
+                                        _displayName == null
+                                    ? null
+                                    : () => _hostChatRoom(),
+                                icon: _isStartingRoom
+                                    ? const SizedBox.square(
+                                        dimension: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.add_rounded),
+                                label: Text(
+                                  l10n.hostNewChatRoom,
+                                  textAlign: TextAlign.center,
+                                ),
+                                style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 16,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed:
+                                    _isStartingRoom ||
+                                        _isLoadingUsername ||
+                                        _displayName == null
+                                    ? null
+                                    : () => _joinChatRoom(),
+                                icon: const Icon(Icons.login_rounded),
+                                label: Text(
+                                  l10n.joinChatRoom,
+                                  textAlign: TextAlign.center,
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 16,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_isJoiningChatRoom) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            l10n.chatRoomApprovalPending,
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(color: colorScheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ],
+                      if (!_isChatMode)
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  l10n.roomSettings,
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                ),
+                                const SizedBox(height: 16),
+                                RawAutocomplete<String>(
+                                  textEditingController: _hostIpController,
+                                  focusNode: _hostIpFocusNode,
+                                  optionsBuilder: (textEditingValue) {
+                                    final query = textEditingValue.text.trim();
+                                    if (query.isEmpty) return _savedIps;
+                                    return _savedIps.where(
+                                      (ip) => ip.toLowerCase().contains(
+                                        query.toLowerCase(),
+                                      ),
+                                    );
+                                  },
+                                  onSelected: (ip) {
+                                    _hostIpController
+                                      ..text = ip
+                                      ..selection = TextSelection.collapsed(
+                                        offset: ip.length,
+                                      );
+                                    FocusScope.of(context).unfocus();
+                                  },
+                                  fieldViewBuilder:
+                                      (
+                                        context,
+                                        textEditingController,
+                                        focusNode,
+                                        onFieldSubmitted,
+                                      ) => TextField(
+                                        controller: textEditingController,
+                                        focusNode: focusNode,
+                                        keyboardType: TextInputType.number,
+                                        textInputAction: TextInputAction.next,
+                                        inputFormatters: [
+                                          FilteringTextInputFormatter.allow(
+                                            RegExp(r'[0-9.]'),
+                                          ),
+                                        ],
+                                        decoration: InputDecoration(
+                                          labelText: l10n.hostIp,
+                                          hintText: l10n.hostIpHint,
+                                          prefixIcon: const Icon(
                                             Icons.computer_rounded,
                                           ),
-                                          title: Text(ip),
-                                          onTap: () => onSelected(ip),
+                                        ),
+                                        onSubmitted: (_) => onFieldSubmitted(),
+                                      ),
+                                  optionsViewBuilder:
+                                      (context, onSelected, options) {
+                                        final ips = options.toList();
+                                        return Align(
+                                          alignment:
+                                              AlignmentDirectional.topStart,
+                                          child: Material(
+                                            elevation: 4,
+                                            borderRadius: BorderRadius.circular(
+                                              12,
+                                            ),
+                                            child: ConstrainedBox(
+                                              constraints: const BoxConstraints(
+                                                maxHeight: 220,
+                                              ),
+                                              child: ListView.builder(
+                                                padding: EdgeInsets.zero,
+                                                shrinkWrap: true,
+                                                itemCount: ips.length,
+                                                itemBuilder: (context, index) {
+                                                  final ip = ips[index];
+                                                  return ListTile(
+                                                    dense: true,
+                                                    leading: const Icon(
+                                                      Icons.computer_rounded,
+                                                    ),
+                                                    title: Text(ip),
+                                                    onTap: () => onSelected(ip),
+                                                  );
+                                                },
+                                              ),
+                                            ),
+                                          ),
                                         );
                                       },
+                                ),
+                                const SizedBox(height: 16),
+                                TextField(
+                                  controller: _portController,
+                                  keyboardType: TextInputType.number,
+                                  textInputAction: TextInputAction.done,
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                    LengthLimitingTextInputFormatter(5),
+                                  ],
+                                  decoration: InputDecoration(
+                                    labelText: l10n.port,
+                                    prefixIcon: const Icon(
+                                      Icons.settings_ethernet_rounded,
                                     ),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 16),
-                          TextField(
-                            controller: _portController,
-                            keyboardType: TextInputType.number,
-                            textInputAction: TextInputAction.done,
-                            inputFormatters: [
-                              FilteringTextInputFormatter.digitsOnly,
-                              LengthLimitingTextInputFormatter(5),
-                            ],
-                            decoration: InputDecoration(
-                              labelText: l10n.port,
-                              prefixIcon: Icon(Icons.settings_ethernet_rounded),
+                              ],
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            l10n.turnConfigs,
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed: _addTurnConfig,
-                                  icon: const Icon(Icons.add_rounded),
-                                  label: Text(l10n.addTurnConfig),
+                        ),
+                      if (!_isChatMode) const SizedBox(height: 16),
+
+                      if (!_isChatMode)
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  l10n.turnConfigs,
+                                  style: Theme.of(context).textTheme.titleLarge,
                                 ),
-                              ),
-                              if (_selectedTurnConfigIndex != null)
-                                IconButton(
-                                  tooltip: l10n.deleteSelectedTurnConfig,
-                                  onPressed: _deleteSelectedTurnConfig,
-                                  icon: const Icon(
-                                    Icons.delete_outline_rounded,
-                                  ),
-                                  color: colorScheme.error,
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          if (_turnConfigs.isEmpty)
-                            Text(
-                              l10n.noTurnConfigs,
-                              style: Theme.of(context).textTheme.bodyMedium
-                                  ?.copyWith(
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                            ),
-                          for (final index in List<int>.generate(
-                            _showAllTurnConfigs
-                                ? _turnConfigs.length
-                                : _turnConfigs.length.clamp(0, 2).toInt(),
-                            (index) => index,
-                          ))
-                            Card(
-                              margin: const EdgeInsets.only(top: 8),
-                              color: _selectedTurnConfigIndex == index
-                                  ? colorScheme.secondaryContainer
-                                  : null,
-                              child: ListTile(
-                                onTap: () => _selectTurnConfig(index),
-                                leading: Icon(
-                                  _selectedTurnConfigIndex == index
-                                      ? Icons.radio_button_checked
-                                      : Icons.radio_button_unchecked,
-                                  color: _selectedTurnConfigIndex == index
-                                      ? colorScheme.primary
-                                      : colorScheme.onSurfaceVariant,
-                                ),
-                                title: Text(_turnConfigs[index].name),
-                                subtitle: Text(_turnConfigs[index].turnUrl),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
+                                const SizedBox(height: 12),
+                                Row(
                                   children: [
-                                    IconButton(
-                                      tooltip:
-                                          'Edit ${_turnConfigs[index].name}',
-                                      onPressed: () => _editTurnConfig(index),
-                                      icon: const Icon(Icons.edit_outlined),
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        onPressed: _addTurnConfig,
+                                        icon: const Icon(Icons.add_rounded),
+                                        label: Text(l10n.addTurnConfig),
+                                      ),
                                     ),
-                                    const Icon(Icons.dns_outlined),
+                                    if (_selectedTurnConfigIndex != null) ...[
+                                      const SizedBox(width: 12),
+                                      OutlinedButton(
+                                        onPressed: _deleteSelectedTurnConfig,
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: colorScheme.error,
+                                          side: BorderSide(
+                                            color: colorScheme.error,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 16,
+                                            vertical: 12,
+                                          ),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              16,
+                                            ),
+                                          ),
+                                        ),
+                                        child: const Icon(
+                                          Icons.delete_outline_rounded,
+                                          size: 20,
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
-                              ),
+                                const SizedBox(height: 8),
+                                if (_turnConfigs.isEmpty)
+                                  Text(
+                                    l10n.noTurnConfigs,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                for (final index in List<int>.generate(
+                                  _showAllTurnConfigs
+                                      ? _turnConfigs.length
+                                      : _turnConfigs.length.clamp(0, 2).toInt(),
+                                  (index) => index,
+                                ))
+                                  Card(
+                                    margin: const EdgeInsets.only(top: 8),
+                                    color: _selectedTurnConfigIndex == index
+                                        ? colorScheme.secondaryContainer
+                                        : null,
+                                    child: ListTile(
+                                      onTap: () => _selectTurnConfig(index),
+                                      leading: Icon(
+                                        _selectedTurnConfigIndex == index
+                                            ? Icons.radio_button_checked
+                                            : Icons.radio_button_unchecked,
+                                        color: _selectedTurnConfigIndex == index
+                                            ? colorScheme.primary
+                                            : colorScheme.onSurfaceVariant,
+                                      ),
+                                      title: Text(_turnConfigs[index].name),
+                                      subtitle: Text(
+                                        _turnConfigs[index].turnUrl,
+                                      ),
+                                      trailing: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          IconButton(
+                                            tooltip:
+                                                'Edit ${_turnConfigs[index].name}',
+                                            onPressed: () =>
+                                                _editTurnConfig(index),
+                                            icon: const Icon(
+                                              Icons.edit_outlined,
+                                            ),
+                                          ),
+                                          const Icon(Icons.dns_outlined),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                if (_turnConfigs.length > 2)
+                                  TextButton(
+                                    onPressed: () => setState(
+                                      () => _showAllTurnConfigs =
+                                          !_showAllTurnConfigs,
+                                    ),
+                                    child: Text(
+                                      _showAllTurnConfigs
+                                          ? l10n.showLess
+                                          : l10n.showMore,
+                                    ),
+                                  ),
+                              ],
                             ),
-                          if (_turnConfigs.length > 2)
-                            TextButton(
-                              onPressed: () => setState(
-                                () =>
-                                    _showAllTurnConfigs = !_showAllTurnConfigs,
-                              ),
-                              child: Text(
-                                _showAllTurnConfigs
-                                    ? l10n.showLess
-                                    : l10n.showMore,
-                              ),
+                          ),
+                        ),
+
+                      if (!_isChatMode && isWide) ...[
+                        const SizedBox(height: 24),
+                        FilledButton.icon(
+                          onPressed:
+                              _isStartingRoom ||
+                                  _isLoadingUsername ||
+                                  _displayName == null
+                              ? null
+                              : _hostRoom,
+                          icon: _isLoadingUsername || _isStartingRoom
+                              ? const SizedBox.square(
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.add_rounded),
+                          label: Text(
+                            _isLoadingUsername
+                                ? l10n.loading
+                                : _isStartingRoom
+                                ? l10n.starting
+                                : l10n.hostRoom,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
                             ),
-                        ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        OutlinedButton.icon(
+                          onPressed:
+                              _isStartingRoom ||
+                                  _isLoadingUsername ||
+                                  _displayName == null
+                              ? null
+                              : _joinRoom,
+                          icon: const Icon(Icons.login_rounded),
+                          label: Text(
+                            l10n.joinRoom,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+
+      bottomNavigationBar: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth > 600;
+
+          if (isWide || _isChatMode) return const SizedBox.shrink();
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(24.0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed:
+                          _isStartingRoom ||
+                              _isLoadingUsername ||
+                              _displayName == null
+                          ? null
+                          : _hostRoom,
+                      icon: _isLoadingUsername || _isStartingRoom
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.add_rounded),
+                      label: Text(
+                        _isLoadingUsername
+                            ? l10n.loading
+                            : _isStartingRoom
+                            ? l10n.starting
+                            : l10n.hostRoom,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed:
-                        _isStartingRoom ||
-                            _isLoadingUsername ||
-                            _displayName == null
-                        ? null
-                        : _hostRoom,
-                    icon: _isLoadingUsername
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : _isStartingRoom
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.add_rounded),
-                    label: Text(
-                      _isLoadingUsername
-                          ? l10n.loading
-                          : _isStartingRoom
-                          ? l10n.starting
-                          : l10n.hostRoom,
-                    ),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed:
-                        _isStartingRoom ||
-                            _isLoadingUsername ||
-                            _displayName == null
-                        ? null
-                        : _joinRoom,
-                    icon: const Icon(Icons.login_rounded),
-                    label: Text(l10n.joinRoom),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed:
+                          _isStartingRoom ||
+                              _isLoadingUsername ||
+                              _displayName == null
+                          ? null
+                          : _joinRoom,
+                      icon: const Icon(Icons.login_rounded),
+                      label: Text(
+                        l10n.joinRoom,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
