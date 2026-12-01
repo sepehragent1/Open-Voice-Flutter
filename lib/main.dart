@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import 'l10n/app_localizations.dart';
 import 'services/app_settings.dart';
+import 'services/local_database_service.dart';
 import 'services/signaling_service.dart';
 import 'services/sound_effects_service.dart';
 import 'services/system_notification_service.dart';
@@ -15,6 +16,12 @@ import 'screens/home_screen.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final settings = await AppSettings.load();
+  final database = LocalDatabaseService();
+  try {
+    await database.initialize();
+  } catch (error, stackTrace) {
+    FlutterError.reportError(FlutterErrorDetails(exception: error, stack: stackTrace, library: 'Open Voice DB'));
+  }
   final soundEffects = SoundEffectsService();
   final notifications = SystemNotificationService();
   try {
@@ -25,19 +32,22 @@ Future<void> main() async {
   runApp(
     ChangeNotifierProvider.value(
       value: settings,
-      child: Provider<SystemNotificationService>.value(
-        value: notifications,
-        child: Provider<SoundEffectsService>(
-          create: (_) => soundEffects,
-          dispose: (_, soundEffects) => unawaited(soundEffects.dispose()),
-          child: Builder(
-            builder: (context) => ChangeNotifierProvider(
-              create: (_) => SignalingService(
-                soundEffects: context.read<SoundEffectsService>(),
-                notifications: context.read<SystemNotificationService>(),
-                appSettings: context.read<AppSettings>(),
+      child: Provider<LocalDatabaseService>.value(
+        value: database,
+        child: Provider<SystemNotificationService>.value(
+          value: notifications,
+          child: Provider<SoundEffectsService>(
+            create: (_) => soundEffects,
+            dispose: (_, soundEffects) => unawaited(soundEffects.dispose()),
+            child: Builder(
+              builder: (context) => ChangeNotifierProvider(
+                create: (_) => SignalingService(
+                  soundEffects: context.read<SoundEffectsService>(),
+                  notifications: context.read<SystemNotificationService>(),
+                  appSettings: context.read<AppSettings>(),
+                ),
+                child: const OpenVoiceApp(),
               ),
-              child: const OpenVoiceApp(),
             ),
           ),
         ),

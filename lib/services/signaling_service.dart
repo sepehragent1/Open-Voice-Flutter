@@ -195,7 +195,8 @@ class SignalingService extends ChangeNotifier {
   String? _chatRoomName;
   String? _chatRoomDescription;
   String? _chatRoomAvatarUrl; // For later
-  
+  String? _chatRoomPublicIp;
+
   String? get chatRoomDescription => _chatRoomDescription;
   String? _chatRoomIp;
   int? _chatRoomPort;
@@ -231,6 +232,44 @@ class SignalingService extends ChangeNotifier {
       name: _chatRoomName,
     ).build();
   }
+
+  String? get chatRoomExternalLink {
+    final code = _chatRoomCode;
+    final publicIp = _chatRoomPublicIp;
+    if (code == null || publicIp == null) return null;
+    return ChatRoomLink(
+      ip: publicIp,
+      port: _chatRoomPort ?? ChatRoomLink.legacyDefaultPort,
+      code: code,
+      name: _chatRoomName,
+    ).build();
+  }
+
+  String? get chatRoomPublicIp => _chatRoomPublicIp;
+
+  /// Host sets the router-forwarded public IPv4 so guests outside the LAN
+  /// can reach the WebSocket port. Pass null or an empty string to clear it.
+  void setChatRoomPublicIp(String? ip) {
+    final trimmed = ip?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      _chatRoomPublicIp = null;
+      notifyListeners();
+      return;
+    }
+    final parts = trimmed.split('.');
+    final valid =
+        parts.length == 4 &&
+        parts.every((part) {
+          final octet = int.tryParse(part);
+          return part.isNotEmpty && octet != null && octet >= 0 && octet <= 255;
+        });
+    if (!valid) {
+      throw const SignalingException('Enter a valid public IPv4 address.');
+    }
+    _chatRoomPublicIp = trimmed;
+    notifyListeners();
+  }
+
   List<ChatJoinRequest> get pendingChatJoinRequests => List.unmodifiable(
     _pendingChatJoins.values.map(
       (request) =>
@@ -757,12 +796,7 @@ class SignalingService extends ChangeNotifier {
     );
     await _loadChatRoomHistory(normalizedRoomName);
     final channel = WebSocketChannel.connect(
-      Uri(
-        scheme: 'ws',
-        host: normalizedIp,
-        port: port,
-        path: '/ws',
-      ),
+      Uri(scheme: 'ws', host: normalizedIp, port: port, path: '/ws'),
     );
     _chatClientChannel = channel;
     _chatRoomName = normalizedRoomName;
@@ -1208,9 +1242,9 @@ class SignalingService extends ChangeNotifier {
         decoded.any((item) => item is! Map<String, dynamic>)) {
       throw const FormatException('Saved chat history is invalid.');
     }
-    final loaded = decoded
-        .cast<Map<String, dynamic>>()
-        .map((item) => ChatMessage.fromJson(item));
+    final loaded = decoded.cast<Map<String, dynamic>>().map(
+      (item) => ChatMessage.fromJson(item),
+    );
     final uniqueById = <String, ChatMessage>{
       for (final message in loaded) message.id: message,
     };
@@ -1218,6 +1252,29 @@ class SignalingService extends ChangeNotifier {
       ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
     _chatRoomMessages.addAll(messages);
     notifyListeners();
+  }
+
+  /// Read-only copy of a room's locally stored history (offline viewers).
+  Future<List<ChatMessage>> loadRoomHistorySnapshot(String roomName) async {
+    final preferences = await SharedPreferences.getInstance();
+    final encoded = preferences.getString('chat_history_$roomName');
+    if (encoded == null) return const [];
+    try {
+      final decoded = jsonDecode(encoded);
+      if (decoded is! List) return const [];
+      final messages = <ChatMessage>[];
+      for (final item in decoded) {
+        if (item is! Map<String, dynamic>) continue;
+        try {
+          messages.add(ChatMessage.fromJson(item));
+        } on FormatException {
+          continue;
+        }
+      }
+      return messages;
+    } on FormatException {
+      return const [];
+    }
   }
 
   bool _isValidChatRoomCode(String code) =>

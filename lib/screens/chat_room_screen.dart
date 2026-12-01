@@ -148,10 +148,27 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     );
   }
 
+  Future<void> _copyExternalLink() async {
+    final link = _signaling.chatRoomExternalLink;
+    if (link == null) return;
+    await Clipboard.setData(ClipboardData(text: link));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'External link copied — share it with users outside your network.',
+        ),
+      ),
+    );
+  }
+
   void _showEditRoomDialog(BuildContext context) {
     final nameController = TextEditingController(text: _signaling.chatRoomName);
     final descController = TextEditingController(
       text: _signaling.chatRoomDescription ?? '',
+    );
+    final publicIpController = TextEditingController(
+      text: _signaling.chatRoomPublicIp ?? '',
     );
 
     showDialog(
@@ -172,6 +189,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 decoration: const InputDecoration(labelText: 'Description'),
                 maxLines: 3,
               ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: publicIpController,
+                decoration: const InputDecoration(
+                  labelText: 'Public IP (Router)',
+                  hintText: 'e.g., 203.0.113.5',
+                ),
+              ),
             ],
           ),
           actions: [
@@ -185,6 +210,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   name: nameController.text,
                   description: descController.text,
                 );
+                try {
+                  _signaling.setChatRoomPublicIp(publicIpController.text);
+                } catch (error) {
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(SnackBar(content: Text('$error')));
+                }
                 Navigator.pop(context);
               },
               child: const Text('Save'),
@@ -221,10 +252,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               tooltip: 'Edit Group Info',
             ),
           IconButton(
-            tooltip: l10n.copyRoomLink,
+            tooltip: 'Copy LAN Link',
             onPressed: _copyRoomLink,
             icon: const Icon(Icons.copy_rounded),
           ),
+          if (_signaling.chatRoomExternalLink != null)
+            IconButton(
+              tooltip: 'Copy External Link',
+              onPressed: _copyExternalLink,
+              icon: const Icon(Icons.cloud_upload_outlined),
+            ),
           if (widget.isHost)
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 16),

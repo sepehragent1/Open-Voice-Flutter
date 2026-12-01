@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 
@@ -13,8 +14,10 @@ import '../widgets/turn_config_dialog.dart';
 import 'settings_screen.dart';
 import 'room_screen.dart';
 import 'chat_room_screen.dart';
+import 'chat_history_screen.dart';
 import '../services/signaling_service.dart';
 import '../services/chat_room_link.dart';
+import '../services/local_database_service.dart';
 
 class _SavedChatRoom {
   const _SavedChatRoom({
@@ -56,8 +59,28 @@ class _SavedChatRoom {
       roomName: roomName,
       roomLink: roomLink,
       isHost: isHost,
-      description:
-          description is String && description.trim().isNotEmpty
+      description: description is String && description.trim().isNotEmpty
+          ? description.trim()
+          : null,
+      avatar: avatar is String && avatar.trim().isNotEmpty ? avatar : null,
+    );
+  }
+
+  factory _SavedChatRoom.fromDatabaseRow(Map<String, dynamic> row) {
+    final roomName = row['roomName'];
+    final roomLink = row['roomLink'];
+    final isHost = row['isHost'];
+    final description = row['description'];
+    final avatar = row['avatar'];
+    return _SavedChatRoom(
+      roomName: roomName is String && roomName.trim().isNotEmpty
+          ? roomName.trim()
+          : 'Unknown room',
+      roomLink: roomLink is String && roomLink.trim().isNotEmpty
+          ? roomLink.trim()
+          : '',
+      isHost: isHost is bool ? isHost : false,
+      description: description is String && description.trim().isNotEmpty
           ? description.trim()
           : null,
       avatar: avatar is String && avatar.trim().isNotEmpty ? avatar : null,
@@ -114,7 +137,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final preferences = await SharedPreferences.getInstance();
       await _loadSavedIps(preferences);
-      await _loadChatRooms(preferences);
+      await _loadChatRooms();
       await _loadTurnConfigs(preferences);
       final savedName = preferences.getString('display_name')?.trim();
       if (savedName != null && savedName.isNotEmpty) {
@@ -196,16 +219,37 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _loadChatRooms(SharedPreferences preferences) async {
+  Future<void> _loadChatRooms() async {
     try {
-      final savedEntries = preferences.getStringList('saved_chat_rooms') ?? [];
-      final rooms = savedEntries.map((encoded) {
-        final decoded = jsonDecode(encoded);
-        if (decoded is! Map<String, dynamic>) {
-          throw const FormatException('Expected a saved chat room object.');
+      final database = context.read<LocalDatabaseService>();
+      // One-time migration from the legacy SharedPreferences list.
+      final preferences = await SharedPreferences.getInstance();
+      final legacyEntries = preferences.getStringList('saved_chat_rooms') ?? [];
+      if (legacyEntries.isNotEmpty && database.getAllRooms().isEmpty) {
+        for (final encoded in legacyEntries) {
+          final decoded = jsonDecode(encoded);
+          if (decoded is! Map<String, dynamic>) continue;
+          try {
+            final room = _SavedChatRoom.fromJson(decoded);
+            final code = ChatRoomLink.tryParse(room.roomLink)?.code;
+            await database.upsertRoom(
+              roomId: code ?? room.roomLink,
+              roomName: room.roomName,
+              roomCode: code ?? room.roomLink,
+              roomLink: room.roomLink,
+              isHost: room.isHost,
+              description: room.description,
+              avatar: room.avatar,
+            );
+          } on FormatException {
+            continue;
+          }
         }
-        return _SavedChatRoom.fromJson(decoded);
-      }).toList();
+      }
+      final rooms = database
+          .getAllRooms()
+          .map(_SavedChatRoom.fromDatabaseRow)
+          .toList();
       if (mounted) setState(() => _savedChatRooms = rooms);
     } catch (error) {
       if (mounted) _showError(error);
@@ -214,31 +258,33 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _rememberChatRoom(_SavedChatRoom room) async {
     try {
-      final preferences = await SharedPreferences.getInstance();
-      final updatedRooms = [
-        room,
-        ..._savedChatRooms.where(
-          (saved) =>
-              saved.roomName != room.roomName ||
-              saved.roomLink != room.roomLink,
-        ),
-      ].take(20).toList();
-      final saved = await preferences.setStringList(
-        'saved_chat_rooms',
-        updatedRooms.map((saved) => jsonEncode(saved.toJson())).toList(),
+      final database = context.read<LocalDatabaseService>();
+      final code = ChatRoomLink.tryParse(room.roomLink)?.code;
+      await database.upsertRoom(
+        roomId: code ?? room.roomLink,
+        roomName: room.roomName,
+        roomCode: code ?? room.roomLink,
+        roomLink: room.roomLink,
+        isHost: room.isHost,
+        description: room.description,
+        avatar: room.avatar,
       );
-      if (!saved) throw StateError('The chat room could not be saved.');
-      if (mounted) setState(() => _savedChatRooms = updatedRooms);
+      await _loadChatRooms();
     } catch (error) {
       if (mounted) _showError(error);
     }
   }
 
-  Future<void> _hostChatRoom({_SavedChatRoom? savedRoom}) async {
-    final roomName = savedRoom?.roomName ?? _chatRoomNameController.text.trim();
+  Future<void> _hostChatRoom({
+    String? roomName,
+    String? roomCode,
+    String? description,
+    String? avatar,
+  }) async {
+    final name = (roomName ?? _chatRoomNameController.text).trim();
     final displayName = _displayName?.trim() ?? '';
-    if (roomName.isEmpty || displayName.isEmpty) {
-      if (mounted && roomName.isEmpty) {
+    if (name.isEmpty || displayName.isEmpty) {
+      if (mounted && name.isEmpty) {
         _showError(const SignalingException('Enter a room name.'));
       } else if (mounted && displayName.isEmpty) {
         _showError(const SignalingException('Enter your display name.'));
@@ -250,17 +296,27 @@ class _HomeScreenState extends State<HomeScreen> {
     final signaling = context.read<SignalingService>();
     try {
       final roomLink = await signaling.hostChatRoom(
-        roomName: roomName,
+        roomName: name,
         displayName: displayName,
+        roomCode: roomCode,
       );
+      if (description != null && description.isNotEmpty) {
+        signaling.updateChatRoomMetadata(name: name, description: description);
+      }
       await _rememberChatRoom(
-        _SavedChatRoom(roomName: roomName, roomLink: roomLink, isHost: true),
+        _SavedChatRoom(
+          roomName: name,
+          roomLink: roomLink,
+          isHost: true,
+          description: description,
+          avatar: avatar,
+        ),
       );
       if (!mounted) return;
       Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => ChatRoomScreen(
-            roomName: roomName,
+            roomName: name,
             username: displayName,
             roomLink: roomLink,
             isHost: true,
@@ -274,19 +330,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _joinChatRoom({_SavedChatRoom? savedRoom}) async {
-    final roomName = savedRoom?.roomName ?? _chatRoomNameController.text.trim();
+  Future<void> _joinChatRoom({String? roomName, String? roomLink}) async {
     final displayName = _displayName?.trim() ?? '';
-    final roomLink = (savedRoom?.roomLink ?? _chatRoomLinkController.text)
-        .trim()
-        .toUpperCase();
-    final linkParts = roomLink.split(':');
-    if (roomName.isEmpty || displayName.isEmpty || linkParts.length != 2) {
-      if (mounted && roomName.isEmpty) {
-        _showError(const SignalingException('Enter a room name.'));
-      } else if (mounted && displayName.isEmpty) {
-        _showError(const SignalingException('Enter your display name.'));
-      } else if (mounted) {
+    final rawLink = (roomLink ?? _chatRoomLinkController.text).trim();
+    final parsed = ChatRoomLink.tryParse(rawLink);
+    if (parsed == null) {
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(AppLocalizations.of(context)!.invalidRoomLink),
@@ -295,18 +344,17 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       return;
     }
-    final hostIp = linkParts[0];
-    final roomCode = linkParts[1];
-    if (!_isValidIpv4(hostIp)) {
-      final l10n = AppLocalizations.of(context)!;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(l10n.enterValidIpv4)));
-      return;
-    }
-    if (!RegExp(r'^[A-HJ-NP-Z2-9]{6}$').hasMatch(roomCode)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppLocalizations.of(context)!.invalidRoomCode)),
-      );
+    // New links carry the name; legacy IP:CODE links fall back to the caller.
+    final resolved = parsed.withName(
+      parsed.name ?? roomName ?? _chatRoomNameController.text,
+    );
+    final name = resolved.name ?? '';
+    if (name.isEmpty || displayName.isEmpty) {
+      if (mounted && name.isEmpty) {
+        _showError(const SignalingException('Enter a room name.'));
+      } else if (mounted && displayName.isEmpty) {
+        _showError(const SignalingException('Enter your display name.'));
+      }
       return;
     }
     if (_isStartingRoom) return;
@@ -317,21 +365,27 @@ class _HomeScreenState extends State<HomeScreen> {
     final signaling = context.read<SignalingService>();
     try {
       await signaling.joinChatRoom(
-        hostIp: hostIp,
-        roomCode: roomCode,
-        roomName: roomName,
+        hostIp: resolved.ip,
+        port: resolved.port,
+        roomCode: resolved.code,
+        roomName: name,
         displayName: displayName,
       );
+      // Persist in the new format so the name travels with the link.
       await _rememberChatRoom(
-        _SavedChatRoom(roomName: roomName, roomLink: roomLink, isHost: false),
+        _SavedChatRoom(
+          roomName: name,
+          roomLink: resolved.build(),
+          isHost: false,
+        ),
       );
       if (!mounted) return;
       Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => ChatRoomScreen(
-            roomName: roomName,
+            roomName: name,
             username: displayName,
-            roomLink: roomLink,
+            roomLink: resolved.build(),
             isHost: false,
           ),
         ),
@@ -348,10 +402,149 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _openSavedChatRoom(_SavedChatRoom room) {
-    // Always join the existing room using the saved link.
-    // Never call _hostChatRoom here, as it creates a new session.
-    return _joinChatRoom(savedRoom: room);
+  Future<void> _openSavedChatRoom(_SavedChatRoom room) async {
+    if (_isStartingRoom) return;
+    final displayName = _displayName?.trim() ?? '';
+    if (displayName.isEmpty) {
+      _showError(const SignalingException('Enter your display name.'));
+      return;
+    }
+    final signaling = context.read<SignalingService>();
+    final parsed = ChatRoomLink.tryParse(room.roomLink);
+    void openReadOnly() {
+      if (!mounted) return;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChatHistoryScreen(
+            roomName: room.roomName,
+            isHost: room.isHost,
+            onRehost: room.isHost
+                ? () {
+                    Navigator.of(context).pop();
+                    unawaited(
+                      _hostChatRoom(
+                        roomName: room.roomName,
+                        roomCode: parsed?.code,
+                        description: room.description,
+                        avatar: room.avatar,
+                      ),
+                    );
+                  }
+                : () {},
+          ),
+        ),
+      );
+    }
+
+    if (room.isHost) {
+      // Our server only lives in this process: if we are hosting this exact
+      // room, open it directly; otherwise it died with the last session.
+      if (signaling.isChatRoomHost && signaling.chatRoomName == room.roomName) {
+        if (!mounted) return;
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ChatRoomScreen(
+              roomName: signaling.chatRoomName!,
+              username: displayName,
+              roomLink: signaling.chatRoomLink!,
+              isHost: true,
+            ),
+          ),
+        );
+        return;
+      }
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('Re-host "${room.roomName}"?'),
+          content: const Text(
+            'Your server for this group is offline (the app was restarted or '
+            'the room was closed). Re-host it now with the same room code, or '
+            'view the saved history read-only?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('cancel'),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('history'),
+              child: const Text('View history'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop('rehost'),
+              child: const Text('Re-host'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || choice == null || choice == 'cancel') return;
+      if (choice == 'history') {
+        openReadOnly();
+        return;
+      }
+      await _hostChatRoom(
+        roomName: room.roomName,
+        roomCode: parsed?.code,
+        description: room.description,
+        avatar: room.avatar,
+      );
+      return;
+    }
+
+    // Guest room: probe the host with a lightweight HTTP ping first.
+    final reachable =
+        parsed != null &&
+        parsed.ip.isNotEmpty &&
+        await LocalDatabaseService.isHostReachable(parsed.ip, parsed.port);
+    if (!mounted) return;
+    if (reachable) {
+      await _joinChatRoom(roomName: room.roomName, roomLink: room.roomLink);
+      return;
+    }
+    openReadOnly();
+  }
+
+  Future<bool> _confirmDeleteRoom(_SavedChatRoom room) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Delete "${room.roomName}"?'),
+        content: const Text(
+          'The room and its local chat history will be removed from this '
+          'device. Other members are not affected.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _deleteSavedRoom(_SavedChatRoom room) async {
+    try {
+      final code = ChatRoomLink.tryParse(room.roomLink)?.code;
+      await context.read<LocalDatabaseService>().deleteRoom(
+        code ?? room.roomLink,
+      );
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.remove('chat_history_${room.roomName}');
+      await _loadChatRooms();
+    } catch (error) {
+      if (mounted) _showError(error);
+    }
   }
 
   Future<void> _loadTurnConfigs(SharedPreferences preferences) async {
@@ -717,6 +910,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final l10n = AppLocalizations.of(context)!;
+    final signaling = context.watch<SignalingService>();
 
     return Scaffold(
       appBar: AppBar(
@@ -881,22 +1075,48 @@ class _HomeScreenState extends State<HomeScreen> {
                                         ),
                                   ),
                                 for (final room in _savedChatRooms)
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: CircleAvatar(
-                                      child: Icon(
-                                        room.isHost
-                                            ? Icons.wifi_tethering_rounded
-                                            : Icons.forum_rounded,
+                                  Dismissible(
+                                    key: ValueKey(room.roomLink),
+                                    direction: DismissDirection.endToStart,
+                                    background: Container(
+                                      alignment: AlignmentDirectional.centerEnd,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 20,
+                                      ),
+                                      color: colorScheme.errorContainer,
+                                      child: const Icon(
+                                        Icons.delete_outline_rounded,
                                       ),
                                     ),
-                                    title: Text(room.roomName),
-                                    subtitle: Text(
-                                      '${room.isHost ? l10n.hostedRoom : l10n.joinedRoom} · ${room.roomLink}',
+                                    confirmDismiss: (_) =>
+                                        _confirmDeleteRoom(room),
+                                    onDismissed: (_) => _deleteSavedRoom(room),
+                                    child: ListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      leading: CircleAvatar(
+                                        child: Icon(
+                                          room.isHost
+                                              ? Icons.wifi_tethering_rounded
+                                              : Icons.forum_rounded,
+                                        ),
+                                      ),
+                                      title: Text(room.roomName),
+                                      subtitle: Text(
+                                        '${room.isHost ? l10n.hostedRoom : l10n.joinedRoom}'
+                                        '${room.isHost &&
+                                                signaling.isChatRoomHost &&
+                                                signaling.chatRoomName == room.roomName &&
+                                                signaling.chatRoomPublicIp != null
+                                            ? ' · 🌐 ${signaling.chatRoomExternalLink}'
+                                            : ''}'
+                                        ' · ${room.roomLink}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      onTap: _isStartingRoom
+                                          ? null
+                                          : () => _openSavedChatRoom(room),
                                     ),
-                                    onTap: _isStartingRoom
-                                        ? null
-                                        : () => _openSavedChatRoom(room),
                                   ),
                               ],
                             ),
