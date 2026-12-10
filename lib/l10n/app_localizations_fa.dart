@@ -509,4 +509,94 @@ class AppLocalizationsFa extends AppLocalizations {
   String couldNotSendChatMessage(String error) {
     return 'ارسال پیام ممکن نیست: $error';
   }
+
+  @override
+  String get chatsTab => 'چت‌ها';
+
+  @override
+  String get addTab => 'افزودن';
+
+  @override
+  String get offlineBadge => 'آفلاین';
+
+  @override
+  String get offlineReadOnly => 'آفلاین · فقط‌خواندنی';
+
+  @override
+  String offlineRoomSubtitle(String roomLink) {
+    return 'آفلاین · $roomLink';
+  }
+
+  @override
+  String get selectChatPlaceholder => 'برای شروع گفت‌وگو یک چت را انتخاب کنید';
+
+  @override
+  String get editGroupInfo => 'ویرایش اطلاعات گروه';
+
+  @override
+  String get copyLanLink => 'کپی لینک شبکه محلی';
+
+  @override
+  String get copyExternalLink => 'کپی لینک خارجی';
+
+  @override
+  String get publicIpNotSet => 'IP عمومی تنظیم نشده است';
+
+  @override
+  String get externalLinkCopied =>
+      'لینک خارجی کپی شد — آن را با کاربران خارج از شبکه به اشتراک بگذارید.';
+
+  @override
+  String get groupName => 'نام گروه';
+
+  @override
+  String get groupDescription => 'توضیحات';
+
+  @override
+  String get publicIpField => 'IP عمومی (روتر)';
+
+  @override
+  String get publicIpHint => 'مثلاً 203.0.113.5';
+
+  @override
+  String get today => 'امروز';
+
+  @override
+  String get yesterday => 'دیروز';
+
+  @override
+  String rehostRoomTitle(String roomName) {
+    return 'میزبانی مجدد \"$roomName\"؟';
+  }
+
+  @override
+  String get rehostRoomBody =>
+      'سرور این گروه آفلاین است (اپلیکیشن دوباره راه‌اندازی شده یا اتاق بسته شده است). اکنون با همان کد اتاق میزبان شوید، یا تاریخچه ذخیره‌شده را فقط‌خواندنی ببینید؟';
+
+  @override
+  String get viewHistory => 'مشاهده تاریخچه';
+
+  @override
+  String get rehostRoom => 'میزبانی مجدد';
+
+  @override
+  String deleteRoomTitle(String roomName) {
+    return '\"$roomName\" حذف شود؟';
+  }
+
+  @override
+  String get deleteRoomBody =>
+      'این اتاق و تاریخچه گفت‌وگوی محلی آن از این دستگاه حذف می‌شود. سایر اعضا تحت تأثیر قرار نمی‌گیرند.';
+
+  @override
+  String get deleteChatTitle => 'حذف چت؟';
+
+  @override
+  String get deleteChatConfirmation => 'آیا از حذف این اتاق مطمئن هستید؟';
+
+  @override
+  String get deleteChatCancel => 'انصراف';
+
+  @override
+  String get deleteChatAction => 'حذف';
 }

@@ -20,7 +20,13 @@ Future<void> main() async {
   try {
     await database.initialize();
   } catch (error, stackTrace) {
-    FlutterError.reportError(FlutterErrorDetails(exception: error, stack: stackTrace, library: 'Open Voice DB'));
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'Open Voice DB',
+      ),
+    );
   }
   final soundEffects = SoundEffectsService();
   final notifications = SystemNotificationService();
@@ -42,6 +48,7 @@ Future<void> main() async {
             child: Builder(
               builder: (context) => ChangeNotifierProvider(
                 create: (_) => SignalingService(
+                  localDatabase: context.read<LocalDatabaseService>(),
                   soundEffects: context.read<SoundEffectsService>(),
                   notifications: context.read<SystemNotificationService>(),
                   appSettings: context.read<AppSettings>(),

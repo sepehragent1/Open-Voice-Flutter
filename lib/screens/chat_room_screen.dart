@@ -13,6 +13,9 @@ class ChatRoomScreen extends StatefulWidget {
     required this.username,
     required this.roomLink,
     required this.isHost,
+    this.isOffline = false,
+    this.alwaysShowExternalLink = false,
+    this.leaveOnDispose = true,
     super.key,
   });
 
@@ -21,11 +24,22 @@ class ChatRoomScreen extends StatefulWidget {
   final String roomLink;
   final bool isHost;
 
+  /// Host unreachable: show saved history only and disable sending.
+  final bool isOffline;
+
+  /// Desktop split view: keep the external-link (cloud) affordance visible
+  /// even before a public IP has been configured.
+  final bool alwaysShowExternalLink;
+
+  /// When false (desktop split view), leaving is managed by the parent flow.
+  final bool leaveOnDispose;
+
   @override
   State<ChatRoomScreen> createState() => _ChatRoomScreenState();
 }
 
-class _ChatRoomScreenState extends State<ChatRoomScreen> {
+class _ChatRoomScreenState extends State<ChatRoomScreen>
+    with SingleTickerProviderStateMixin {
   final _messageController = TextEditingController();
   final FocusNode _messageFocusNode = FocusNode();
   late final SignalingService _signaling;
@@ -35,6 +49,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   bool _isNearBottom = true;
   int _unseenCount = 0;
   int _lastKnownMessageCount = 0;
+  List<ChatMessage> _offlineMessages = const [];
+  Offset _dragOffset = Offset.zero;
+  late final AnimationController _swipeController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+  );
 
   @override
   void initState() {
@@ -43,6 +63,12 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     _lastShownError = _signaling.errorMessage;
     _lastKnownMessageCount = _signaling.chatRoomMessages.length;
     _scrollController.addListener(_handleScroll);
+    if (widget.isOffline) {
+      // Host unreachable: hydrate the saved history read-only.
+      _signaling.loadRoomHistorySnapshot(widget.roomName).then((history) {
+        if (mounted) setState(() => _offlineMessages = history);
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _scrollToBottom(animated: false);
     });
@@ -51,10 +77,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   @override
   void dispose() {
     _signaling.removeListener(_onChatUpdated);
+    _swipeController.dispose();
     _scrollController.dispose();
     _messageController.dispose();
     _messageFocusNode.dispose();
-    unawaited(_signaling.leaveChatRoom());
+    if (widget.leaveOnDispose && !widget.isOffline) {
+      unawaited(_signaling.leaveChatRoom());
+    }
     super.dispose();
   }
 
@@ -125,6 +154,136 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     }
   }
 
+  KeyEventResult _handleChatInputKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      _handleEnterKey();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Interactive swipe: the whole screen follows the finger rightwards.
+  /// Mobile only (the screen is a pushed route there); the desktop split
+  /// view passes `null` instead.
+  void _handleSwipeDragUpdate(DragUpdateDetails details) {
+    if (_swipeController.isAnimating) _swipeController.stop();
+    final dx = _dragOffset.dx + details.delta.dx;
+    if (dx <= 0) {
+      if (_dragOffset.dx != 0) setState(() => _dragOffset = Offset.zero);
+      return;
+    }
+    setState(() => _dragOffset = Offset(dx, 0));
+  }
+
+  /// Release: past half the screen (or a strong fling) -> animate away and
+  /// close; otherwise animate back to the resting position.
+  void _handleSwipeDragEnd(DragEndDetails details) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final dismiss =
+        _dragOffset.dx > screenWidth / 2 ||
+        (details.primaryVelocity ?? 0) > 800;
+    final start = _dragOffset.dx;
+    final target = dismiss ? screenWidth : 0.0;
+    final animation = Tween<double>(begin: start, end: target).animate(
+      CurvedAnimation(parent: _swipeController, curve: Curves.easeOutCubic),
+    );
+    void tick() {
+      if (mounted) setState(() => _dragOffset = Offset(animation.value, 0));
+    }
+
+    _swipeController
+      ..reset()
+      ..addListener(tick)
+      ..forward().whenComplete(() {
+        _swipeController.removeListener(tick);
+        // Guard against a premature pop if the user grabbed the screen
+        // again and cancelled this animation via stop().
+        if (mounted && dismiss && animation.value >= screenWidth - 0.5) {
+          Navigator.of(context).pop();
+        }
+      });
+  }
+
+  void _insertNewline() {
+    final value = _messageController.value;
+    final selection = value.selection;
+    final start = selection.start < 0 ? value.text.length : selection.start;
+    final end = selection.end < 0 ? value.text.length : selection.end;
+    final updated = value.text.replaceRange(start, end, '\n');
+    _messageController.value = TextEditingValue(
+      text: updated,
+      selection: TextSelection.collapsed(offset: start + 1),
+    );
+  }
+
+  /// Handles hardware Enter: send, unless Shift is held (then newline).
+  void _handleEnterKey() {
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      _insertNewline();
+    } else {
+      _sendMessage();
+      _messageFocusNode.requestFocus();
+    }
+  }
+
+  static const _tehranOffset = Duration(hours: 3, minutes: 30);
+
+  /// HH:mm in Iran Standard Time (UTC+3:30). Iran abolished DST in 2022,
+  /// so this fixed offset is always correct for Asia/Tehran.
+  String _formatTehranTime(DateTime timestamp) {
+    final tehranTime = timestamp.toUtc().add(_tehranOffset);
+    final hours = tehranTime.hour.toString().padLeft(2, '0');
+    final minutes = tehranTime.minute.toString().padLeft(2, '0');
+    return '$hours:$minutes';
+  }
+
+  DateTime _tehranDate(DateTime timestamp) {
+    final tehranTime = timestamp.toUtc().add(_tehranOffset);
+    return DateTime(tehranTime.year, tehranTime.month, tehranTime.day);
+  }
+
+  bool _isNewDay(List<ChatMessage> messages, int index) {
+    if (index == 0) return true;
+    final previous = _tehranDate(messages[index - 1].timestamp);
+    final current = _tehranDate(messages[index].timestamp);
+    return previous != current;
+  }
+
+  String _formatTehranDate(DateTime timestamp) {
+    final tehranTime = timestamp.toUtc().add(_tehranOffset);
+    final today = _tehranDate(DateTime.now());
+    final messageDate = _tehranDate(timestamp);
+    final l10n = AppLocalizations.of(context)!;
+    if (messageDate == today) return l10n.today;
+    if (messageDate == today.subtract(const Duration(days: 1))) {
+      return l10n.yesterday;
+    }
+    final month = tehranTime.month.toString().padLeft(2, '0');
+    final day = tehranTime.day.toString().padLeft(2, '0');
+    return '$day/$month/${tehranTime.year}';
+  }
+
+  Widget _buildDateSeparator(String label) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.8),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall
+              ?.copyWith(color: colorScheme.onSurfaceVariant),
+        ),
+      ),
+    );
+  }
+
   Future<void> _approveRequest(ChatJoinRequest request) async {
     final l10n = AppLocalizations.of(context)!;
     try {
@@ -154,11 +313,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     await Clipboard.setData(ClipboardData(text: link));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'External link copied — share it with users outside your network.',
-        ),
-      ),
+      SnackBar(content: Text(AppLocalizations.of(context)!.externalLinkCopied)),
     );
   }
 
@@ -174,27 +329,28 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     showDialog(
       context: context,
       builder: (context) {
+        final l10n = AppLocalizations.of(context)!;
         return AlertDialog(
-          title: const Text('Edit Group Info'),
+          title: Text(l10n.editGroupInfo),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
                 controller: nameController,
-                decoration: const InputDecoration(labelText: 'Group Name'),
+                decoration: InputDecoration(labelText: l10n.groupName),
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: descController,
-                decoration: const InputDecoration(labelText: 'Description'),
+                decoration: InputDecoration(labelText: l10n.groupDescription),
                 maxLines: 3,
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: publicIpController,
-                decoration: const InputDecoration(
-                  labelText: 'Public IP (Router)',
-                  hintText: 'e.g., 203.0.113.5',
+                decoration: InputDecoration(
+                  labelText: l10n.publicIpField,
+                  hintText: l10n.publicIpHint,
                 ),
               ),
             ],
@@ -202,23 +358,25 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
+              child: Text(l10n.cancel),
             ),
             ElevatedButton(
-              onPressed: () {
-                _signaling.updateChatRoomMetadata(
-                  name: nameController.text,
-                  description: descController.text,
-                );
+              onPressed: () async {
                 try {
+                  await _signaling.updateChatRoomMetadata(
+                    name: nameController.text,
+                    description: descController.text,
+                  );
                   _signaling.setChatRoomPublicIp(publicIpController.text);
+                  if (context.mounted) Navigator.pop(context);
                 } catch (error) {
-                  ScaffoldMessenger.of(context)
-                      .showSnackBar(SnackBar(content: Text('$error')));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text('$error')));
+                  }
                 }
-                Navigator.pop(context);
               },
-              child: const Text('Save'),
+              child: Text(l10n.save),
             ),
           ],
         );
@@ -229,212 +387,373 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final messages = _signaling.chatRoomMessages;
+    final messages = widget.isOffline
+        ? _offlineMessages
+        : _signaling.chatRoomMessages;
     final pendingRequests = _signaling.pendingChatJoinRequests;
     final colorScheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(widget.roomName),
-            Text(
-              widget.roomLink,
-              style: Theme.of(context).textTheme.labelSmall,
-            ),
-          ],
-        ),
-        actions: [
-          if (_signaling.isChatRoomHost)
-            IconButton(
-              icon: const Icon(Icons.edit),
-              onPressed: () => _showEditRoomDialog(context),
-              tooltip: 'Edit Group Info',
-            ),
-          IconButton(
-            tooltip: 'Copy LAN Link',
-            onPressed: _copyRoomLink,
-            icon: const Icon(Icons.copy_rounded),
-          ),
-          if (_signaling.chatRoomExternalLink != null)
-            IconButton(
-              tooltip: 'Copy External Link',
-              onPressed: _copyExternalLink,
-              icon: const Icon(Icons.cloud_upload_outlined),
-            ),
-          if (widget.isHost)
-            Padding(
-              padding: const EdgeInsetsDirectional.only(end: 16),
-              child: Icon(
-                Icons.wifi_tethering_rounded,
-                color: colorScheme.primary,
-              ),
-            ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            if (widget.isHost && pendingRequests.isNotEmpty)
-              Card(
-                margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                child: Column(
-                  children: [
-                    for (final request in pendingRequests)
-                      ListTile(
-                        leading: const Icon(Icons.person_add_alt_1_rounded),
-                        title: Text(l10n.wantsToJoin(request.displayName)),
-                        trailing: Wrap(
-                          spacing: 4,
-                          children: [
-                            IconButton(
-                              tooltip: l10n.approve,
-                              onPressed: () => _approveRequest(request),
-                              icon: const Icon(Icons.check_rounded),
-                            ),
-                            IconButton(
-                              tooltip: l10n.reject,
-                              onPressed: () => _rejectRequest(request),
-                              icon: const Icon(Icons.close_rounded),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
+    final externalLink = _signaling.chatRoomExternalLink;
+    final showCloudIcon =
+        externalLink != null ||
+        (widget.alwaysShowExternalLink && !widget.isOffline);
+    return GestureDetector(
+      onHorizontalDragUpdate: widget.leaveOnDispose
+          ? _handleSwipeDragUpdate
+          : null,
+      onHorizontalDragEnd: widget.leaveOnDispose ? _handleSwipeDragEnd : null,
+      child: Transform.translate(
+        offset: _dragOffset,
+        child: Scaffold(
+          appBar: AppBar(
+            leading: widget.leaveOnDispose ? const BackButton() : null,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.isOffline
+                      ? widget.roomName
+                      : _signaling.chatRoomName ?? widget.roomName,
                 ),
+                Text(
+                  widget.isOffline
+                      ? l10n.offlineRoomSubtitle(widget.roomLink)
+                      : widget.roomLink,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ],
+            ),
+            actions: [
+              if (widget.isOffline)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 12),
+                  child: Icon(
+                    Icons.cloud_off_rounded,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              if (_signaling.isChatRoomHost)
+                IconButton(
+                  icon: const Icon(Icons.edit),
+                  onPressed: () => _showEditRoomDialog(context),
+                  tooltip: l10n.editGroupInfo,
+                ),
+              IconButton(
+                tooltip: l10n.copyLanLink,
+                onPressed: _copyRoomLink,
+                icon: const Icon(Icons.copy_rounded),
               ),
-            Expanded(
-              child: Stack(
-                children: [
-                  if (messages.isEmpty)
-                    Center(
-                      child: Text(
-                        l10n.noChatMessages,
-                        style: Theme.of(context).textTheme.bodyMedium
-                            ?.copyWith(color: colorScheme.onSurfaceVariant),
+              if (showCloudIcon)
+                IconButton(
+                  tooltip: externalLink != null
+                      ? l10n.copyExternalLink
+                      : l10n.publicIpNotSet,
+                  onPressed: externalLink != null ? _copyExternalLink : null,
+                  icon: const Icon(Icons.cloud_upload_outlined),
+                ),
+              if (widget.isHost)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 16),
+                  child: Icon(
+                    Icons.wifi_tethering_rounded,
+                    color: colorScheme.primary,
+                  ),
+                ),
+            ],
+          ),
+          body: SafeArea(
+            child: Column(
+              children: [
+                if (widget.isOffline)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colorScheme.surfaceContainerHighest.withValues(
+                        alpha: 0.65,
                       ),
-                    )
-                  else
-                    ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.all(16),
-                      itemCount: messages.length,
-                      itemBuilder: (context, index) {
-                        final message = messages[index];
-                        final isLocal = message.senderName == widget.username;
-                        return Align(
-                          alignment: isLocal
-                              ? Alignment.centerRight
-                              : Alignment.centerLeft,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              minWidth: 100,
-                              maxWidth: 520,
-                            ),
-                            child: Card(
-                              margin: const EdgeInsets.symmetric(vertical: 4),
-                              color: isLocal
-                                  ? colorScheme.primaryContainer
-                                  : colorScheme.surfaceContainerHighest,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 12,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.cloud_off_rounded,
+                          size: 18,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          l10n.offlineReadOnly,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: colorScheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (widget.isHost && pendingRequests.isNotEmpty)
+                  Card(
+                    margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    child: Column(
+                      children: [
+                        for (final request in pendingRequests)
+                          ListTile(
+                            leading: const Icon(Icons.person_add_alt_1_rounded),
+                            title: Text(l10n.wantsToJoin(request.displayName)),
+                            trailing: Wrap(
+                              spacing: 4,
+                              children: [
+                                IconButton(
+                                  tooltip: l10n.approve,
+                                  onPressed: () => _approveRequest(request),
+                                  icon: const Icon(Icons.check_rounded),
                                 ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      message.senderName,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .labelLarge
-                                          ?.copyWith(
-                                            color: colorScheme.primary,
-                                            fontWeight: FontWeight.w700,
+                                IconButton(
+                                  tooltip: l10n.reject,
+                                  onPressed: () => _rejectRequest(request),
+                                  icon: const Icon(Icons.close_rounded),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      if (messages.isEmpty)
+                        Center(
+                          child: Text(
+                            l10n.noChatMessages,
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(color: colorScheme.onSurfaceVariant),
+                          ),
+                        )
+                      else
+                        ListView.builder(
+                          controller: _scrollController,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
+                          itemCount: messages.length,
+                          itemBuilder: (context, index) {
+                            final message = messages[index];
+                            final isLocal =
+                                message.senderName == widget.username;
+                            final screenWidth = MediaQuery.sizeOf(context)
+                                .width;
+                            // 75% of screen on mobile; hard cap on desktop so
+                            // unbreakable text cannot span the whole pane.
+                            final maxBubbleWidth = screenWidth * 0.75 > 520
+                                ? 520.0
+                                : screenWidth * 0.75;
+                            return Column(
+                              children: [
+                                if (_isNewDay(messages, index))
+                                  _buildDateSeparator(
+                                    _formatTehranDate(message.timestamp),
+                                  ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 2,
+                                  ),
+                                  child: Align(
+                                    // All bubbles on the "start" side: left in
+                                    // LTR (English), right in RTL (Persian).
+                                    // AlignmentDirectional flips automatically.
+                                    alignment: AlignmentDirectional.centerStart,
+                                    child: IntrinsicWidth(
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          minWidth: 80,
+                                          maxWidth: maxBubbleWidth,
+                                        ),
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: isLocal
+                                                ? colorScheme.primaryContainer
+                                                : colorScheme
+                                                      .surfaceContainerHighest,
+                                            // Telegram-style tail on the "start"
+                                            // side (flips with LTR/RTL).
+                                            borderRadius: BorderRadius.only(
+                                              topLeft: const Radius.circular(
+                                                16,
+                                              ),
+                                              topRight: const Radius.circular(
+                                                16,
+                                              ),
+                                              bottomLeft: Radius.circular(
+                                                Directionality.of(context) ==
+                                                        TextDirection.rtl
+                                                    ? 16
+                                                    : 4,
+                                              ),
+                                              bottomRight: Radius.circular(
+                                                Directionality.of(context) ==
+                                                        TextDirection.rtl
+                                                    ? 4
+                                                    : 16,
+                                              ),
+                                            ),
                                           ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 16,
+                                              vertical: 10,
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.stretch,
+                                              children: [
+                                                if (!isLocal) ...[
+                                                  Text(
+                                                    message.senderName,
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .labelLarge
+                                                        ?.copyWith(
+                                                          color: colorScheme
+                                                              .primary,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                ],
+                                                Text(
+                                                  message.text,
+                                                  softWrap: true,
+                                                  overflow: TextOverflow.clip,
+                                                  style: Theme.of(context)
+                                                      .textTheme
+                                                      .bodyLarge
+                                                      ?.copyWith(
+                                                        fontSize: 15.5,
+                                                        height: 1.4,
+                                                      ),
+                                                ),
+                                                const SizedBox(height: 4),
+                                                Align(
+                                                  alignment:
+                                                      AlignmentDirectional
+                                                          .centerEnd,
+                                                  child: Text(
+                                                    _formatTehranTime(
+                                                      message.timestamp,
+                                                    ),
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .labelSmall
+                                                        ?.copyWith(
+                                                          fontSize: 10,
+                                                          color: colorScheme
+                                                              .onSurfaceVariant
+                                                              .withValues(
+                                                                alpha: 0.6,
+                                                              ),
+                                                        ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                    const SizedBox(height: 4),
-                                    Text(message.text),
-                                  ],
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      Align(
+                        alignment: AlignmentDirectional.bottomEnd,
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: IgnorePointer(
+                            ignoring: _isNearBottom,
+                            child: AnimatedOpacity(
+                              opacity: _isNearBottom ? 0 : 1,
+                              duration: const Duration(milliseconds: 200),
+                              child: FloatingActionButton.small(
+                                backgroundColor:
+                                    colorScheme.surfaceContainerHighest,
+                                foregroundColor: colorScheme.onSurface,
+                                onPressed: () =>
+                                    _scrollToBottom(animated: true),
+                                child: Badge(
+                                  isLabelVisible: _unseenCount > 0,
+                                  label: Text('$_unseenCount'),
+                                  child: const Icon(
+                                    Icons.arrow_downward_rounded,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        );
-                      },
-                    ),
-                  Align(
-                    alignment: AlignmentDirectional.bottomEnd,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: IgnorePointer(
-                        ignoring: _isNearBottom,
-                        child: AnimatedOpacity(
-                          opacity: _isNearBottom ? 0 : 1,
-                          duration: const Duration(milliseconds: 200),
-                          child: FloatingActionButton.small(
-                            backgroundColor:
-                                colorScheme.surfaceContainerHighest,
-                            foregroundColor: colorScheme.onSurface,
-                            onPressed: () => _scrollToBottom(animated: true),
-                            child: Badge(
-                              isLabelVisible: _unseenCount > 0,
-                              label: Text('$_unseenCount'),
-                              child: const Icon(Icons.arrow_downward_rounded),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  child: Focus(
+                    onKeyEvent: _handleChatInputKeyEvent,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _messageController,
+                            focusNode: _messageFocusNode,
+                            enabled: !widget.isOffline,
+                            maxLength: 2000,
+                            minLines: 1,
+                            maxLines: 5,
+                            textCapitalization: TextCapitalization.sentences,
+                            textInputAction: TextInputAction.send,
+                            onSubmitted: (_) {
+                              _sendMessage();
+                              _messageFocusNode.requestFocus();
+                            },
+                            decoration: InputDecoration(
+                              hintText: l10n.typeMessage,
+                              counterText: '',
+                              filled: true,
+                              fillColor: colorScheme.surfaceContainerHighest,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                                vertical: 14,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(24),
+                                borderSide: BorderSide.none,
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                        const SizedBox(width: 8),
+                        IconButton.filled(
+                          tooltip: l10n.sendMessage,
+                          onPressed:
+                              !widget.isOffline && _signaling.isInChatRoom
+                              ? _sendMessage
+                              : null,
+                          icon: const Icon(Icons.send_rounded),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _messageController,
-                      focusNode: _messageFocusNode,
-                      maxLength: 2000,
-                      minLines: 1,
-                      maxLines: 5,
-                      textCapitalization: TextCapitalization.sentences,
-                      textInputAction: TextInputAction.newline,
-                      onSubmitted: (_) {
-                        _sendMessage();
-                        _messageFocusNode.requestFocus();
-                      },
-                      decoration: InputDecoration(
-                        hintText: l10n.typeMessage,
-                        counterText: '',
-                        filled: true,
-                        fillColor: colorScheme.surfaceContainerHighest,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 14,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    tooltip: l10n.sendMessage,
-                    onPressed: _signaling.isInChatRoom ? _sendMessage : null,
-                    icon: const Icon(Icons.send_rounded),
-                  ),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

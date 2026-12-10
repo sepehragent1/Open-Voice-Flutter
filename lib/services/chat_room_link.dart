@@ -4,7 +4,6 @@ class ChatRoomLink {
     required this.ip,
     required this.port,
     required this.code,
-    this.name,
   });
 
   static const scheme = 'openvoice';
@@ -13,9 +12,6 @@ class ChatRoomLink {
   final String ip;
   final int port;
   final String code;
-  final String? name;
-
-  bool get hasName => name != null && name!.trim().isNotEmpty;
 
   static bool _isValidIpv4(String value) {
     final parts = value.split('.');
@@ -42,16 +38,14 @@ class ChatRoomLink {
         final ip = uri.queryParameters['ip'] ?? '';
         final port = int.tryParse(uri.queryParameters['port'] ?? '');
         final code = (uri.queryParameters['code'] ?? '').trim().toUpperCase();
-        final name = uri.queryParameters['name']?.trim();
-        if (!_isValidIpv4(ip) || port == null || port < 1 || port > 65535 || !_isValidCode(code)) {
+        if (!_isValidIpv4(ip) ||
+            port == null ||
+            port < 1 ||
+            port > 65535 ||
+            !_isValidCode(code)) {
           return null;
         }
-        return ChatRoomLink(
-          ip: ip,
-          port: port,
-          code: code,
-          name: name != null && name.isNotEmpty ? name : null,
-        );
+        return ChatRoomLink(ip: ip, port: port, code: code);
       } on FormatException {
         return null;
       }
@@ -64,15 +58,9 @@ class ChatRoomLink {
     return ChatRoomLink(ip: ip, port: legacyDefaultPort, code: code);
   }
 
-  ChatRoomLink withName(String newName) => ChatRoomLink(
-    ip: ip,
-    port: port,
-    code: code,
-    name: newName.trim().isEmpty ? name : newName.trim(),
-  );
-
-  String build() {
-    final namePart = hasName ? '&name=${Uri.encodeComponent(name!)}' : '';
-    return '$scheme://join?ip=$ip&port=$port&code=$code$namePart';
-  }
+  String build() => Uri(
+    scheme: scheme,
+    host: 'join',
+    queryParameters: {'ip': ip, 'port': '$port', 'code': code},
+  ).toString();
 }

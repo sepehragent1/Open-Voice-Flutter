@@ -955,6 +955,168 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not send chat message: {error}'**
   String couldNotSendChatMessage(String error);
+
+  /// No description provided for @chatsTab.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats'**
+  String get chatsTab;
+
+  /// No description provided for @addTab.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get addTab;
+
+  /// No description provided for @offlineBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline'**
+  String get offlineBadge;
+
+  /// No description provided for @offlineReadOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline · Read only'**
+  String get offlineReadOnly;
+
+  /// No description provided for @offlineRoomSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline · {roomLink}'**
+  String offlineRoomSubtitle(String roomLink);
+
+  /// No description provided for @selectChatPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a chat to start messaging'**
+  String get selectChatPlaceholder;
+
+  /// No description provided for @editGroupInfo.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Group Info'**
+  String get editGroupInfo;
+
+  /// No description provided for @copyLanLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy LAN Link'**
+  String get copyLanLink;
+
+  /// No description provided for @copyExternalLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy External Link'**
+  String get copyExternalLink;
+
+  /// No description provided for @publicIpNotSet.
+  ///
+  /// In en, this message translates to:
+  /// **'Public IP not set'**
+  String get publicIpNotSet;
+
+  /// No description provided for @externalLinkCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'External link copied — share it with users outside your network.'**
+  String get externalLinkCopied;
+
+  /// No description provided for @groupName.
+  ///
+  /// In en, this message translates to:
+  /// **'Group Name'**
+  String get groupName;
+
+  /// No description provided for @groupDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Description'**
+  String get groupDescription;
+
+  /// No description provided for @publicIpField.
+  ///
+  /// In en, this message translates to:
+  /// **'Public IP (Router)'**
+  String get publicIpField;
+
+  /// No description provided for @publicIpHint.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g., 203.0.113.5'**
+  String get publicIpHint;
+
+  /// No description provided for @today.
+  ///
+  /// In en, this message translates to:
+  /// **'Today'**
+  String get today;
+
+  /// No description provided for @yesterday.
+  ///
+  /// In en, this message translates to:
+  /// **'Yesterday'**
+  String get yesterday;
+
+  /// No description provided for @rehostRoomTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-host \"{roomName}\"?'**
+  String rehostRoomTitle(String roomName);
+
+  /// No description provided for @rehostRoomBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Your server for this group is offline (the app was restarted or the room was closed). Re-host it now with the same room code, or view the saved history read-only?'**
+  String get rehostRoomBody;
+
+  /// No description provided for @viewHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'View history'**
+  String get viewHistory;
+
+  /// No description provided for @rehostRoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-host'**
+  String get rehostRoom;
+
+  /// No description provided for @deleteRoomTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete \"{roomName}\"?'**
+  String deleteRoomTitle(String roomName);
+
+  /// No description provided for @deleteRoomBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The room and its local chat history will be removed from this device. Other members are not affected.'**
+  String get deleteRoomBody;
+
+  /// No description provided for @deleteChatTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete Chat?'**
+  String get deleteChatTitle;
+
+  /// No description provided for @deleteChatConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Are you sure you want to delete this room? This action cannot be undone.'**
+  String get deleteChatConfirmation;
+
+  /// No description provided for @deleteChatCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get deleteChatCancel;
+
+  /// No description provided for @deleteChatAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get deleteChatAction;
 }
 
 class _AppLocalizationsDelegate

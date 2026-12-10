@@ -15,6 +15,7 @@ import '../l10n/app_localizations.dart';
 import '../models/turn_config.dart';
 import 'app_settings.dart';
 import 'chat_room_link.dart';
+import 'local_database_service.dart';
 import 'sound_effects_service.dart';
 import 'system_notification_service.dart';
 import 'webrtc_service.dart';
@@ -156,12 +157,18 @@ class _PendingChatJoin {
 
 class SignalingService extends ChangeNotifier {
   SignalingService({
+    required LocalDatabaseService localDatabase,
     required SoundEffectsService soundEffects,
     required SystemNotificationService notifications,
     required AppSettings appSettings,
-  }) : _soundEffects = soundEffects,
-       _notifications = notifications,
-       _appSettings = appSettings {
+  }) : this._internal(localDatabase, soundEffects, notifications, appSettings);
+
+  SignalingService._internal(
+    this._localDatabase,
+    this._soundEffects,
+    this._notifications,
+    this._appSettings,
+  ) {
     _webRtcService.onSpeakingChanged = _handleSpeakingChanged;
     _webRtcService.onLocalSpeakingChanged = _handleLocalSpeakingChanged;
   }
@@ -189,15 +196,20 @@ class SignalingService extends ChangeNotifier {
   final Map<WebSocketChannel, _PendingChatJoin> _pendingChatJoins = {};
   final Map<WebSocketChannel, String> _chatClients = {};
   final List<ChatMessage> _chatRoomMessages = [];
+  final Map<String, ChatMessage> _chatRoomPreviews = {};
   final Map<String, String> _chatTrustTokens = {};
   Future<void> _chatHistoryWriteQueue = Future<void>.value();
   Completer<bool>? _chatJoinCompleter;
   String? _chatRoomName;
   String? _chatRoomDescription;
   String? _chatRoomAvatarUrl; // For later
+  String? _chatSharedAvatar;
   String? _chatRoomPublicIp;
+  int _chatMetadataRevision = 0;
 
   String? get chatRoomDescription => _chatRoomDescription;
+  String? get chatRoomAvatarUrl => _chatRoomAvatarUrl;
+  int get chatMetadataRevision => _chatMetadataRevision;
   String? _chatRoomIp;
   int? _chatRoomPort;
   String? _chatDisplayName;
@@ -208,6 +220,7 @@ class SignalingService extends ChangeNotifier {
   final SoundEffectsService _soundEffects;
   final SystemNotificationService _notifications;
   final AppSettings _appSettings;
+  final LocalDatabaseService _localDatabase;
 
   List<RoomPeer> _peers = const [];
   List<RoomPeer> get peers => List.unmodifiable(_peers);
@@ -215,6 +228,8 @@ class SignalingService extends ChangeNotifier {
   List<ChatMessage> get chatMessages => List.unmodifiable(_chatMessages);
   List<ChatMessage> get chatRoomMessages =>
       List.unmodifiable(_chatRoomMessages);
+  ChatMessage? lastChatRoomMessageFor(String roomName) =>
+      _chatRoomPreviews[roomName];
   bool get isInChatRoom => _chatServer != null || _chatClientChannel != null;
   bool get isChatRoomHost => _isChatRoomHost;
   String? get chatRoomName => _chatRoomName;
@@ -229,7 +244,6 @@ class SignalingService extends ChangeNotifier {
       ip: ip,
       port: _chatRoomPort ?? ChatRoomLink.legacyDefaultPort,
       code: code,
-      name: _chatRoomName,
     ).build();
   }
 
@@ -241,7 +255,6 @@ class SignalingService extends ChangeNotifier {
       ip: publicIp,
       port: _chatRoomPort ?? ChatRoomLink.legacyDefaultPort,
       code: code,
-      name: _chatRoomName,
     ).build();
   }
 
@@ -713,6 +726,9 @@ class SignalingService extends ChangeNotifier {
     await leaveChatRoom();
     await leaveRoom();
     _chatRoomName = normalizedRoomName;
+    _chatRoomDescription = null;
+    _chatRoomAvatarUrl = null;
+    _chatSharedAvatar = null;
     _chatDisplayName = normalizedDisplayName;
     _chatRoomPort = _chatDefaultPort;
     _isChatRoomHost = true;
@@ -722,7 +738,11 @@ class SignalingService extends ChangeNotifier {
           ? roomCode
           : _generateChatRoomCode();
       await _loadChatTrustTokens(_chatRoomCode!);
-      await _loadChatRoomHistory(normalizedRoomName);
+      if (normalizedRoomName.isNotEmpty) {
+        await _loadChatRoomHistory(normalizedRoomName);
+      } else {
+        _chatRoomMessages.clear();
+      }
       _chatRoomIp = await _findLocalIp();
       final socketHandler = webSocketHandler(
         _handleChatRoomConnection,
@@ -747,16 +767,119 @@ class SignalingService extends ChangeNotifier {
     }
   }
 
-  void updateChatRoomMetadata({String? name, String? description}) {
-    if (!_isChatRoomHost) return;
+  Future<void> updateChatRoomMetadata({
+    String? name,
+    String? description,
+    String? avatar,
+    String? sharedAvatar,
+  }) {
+    if (!_isChatRoomHost) return Future<void>.value();
     if (name != null && name.trim().isNotEmpty) {
       _chatRoomName = name.trim();
     }
     if (description != null) {
-      _chatRoomDescription = description.trim();
+      _chatRoomDescription = description.trim().isEmpty
+          ? null
+          : description.trim();
     }
-    _persistChatRoomHistory(); // Or create a specific save function for metadata
-    notifyListeners();
+    if (avatar != null) {
+      _chatRoomAvatarUrl = avatar.trim().isEmpty ? null : avatar.trim();
+    }
+    if (sharedAvatar != null || avatar?.trim().isEmpty == true) {
+      _chatSharedAvatar = sharedAvatar;
+    }
+    return _persistAndBroadcastChatRoomMetadata();
+  }
+
+  Future<void> _persistAndBroadcastChatRoomMetadata() async {
+    final name = _chatRoomName;
+    final code = _chatRoomCode;
+    final ip = _chatRoomIp;
+    final port = _chatRoomPort;
+    if (name == null || code == null || ip == null || port == null) {
+      throw StateError('Cannot sync metadata without an active chat room.');
+    }
+
+    await _localDatabase.updateRoomMetadata(
+      roomId: code,
+      roomName: name,
+      roomCode: code,
+      roomLink: ChatRoomLink(ip: ip, port: port, code: code).build(),
+      isHost: _isChatRoomHost,
+      description: _chatRoomDescription,
+      avatar: _chatRoomAvatarUrl,
+    );
+    _chatMetadataRevision++;
+    final payload = jsonEncode({
+      'type': 'chat_metadata_update',
+      'room_code': code,
+      'name': name,
+      'description': _chatRoomDescription,
+      'avatar': _chatSharedAvatar,
+    });
+    for (final channel in _chatClients.keys.toList()) {
+      try {
+        channel.sink.add(payload);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(
+          error,
+          stackTrace,
+          'broadcasting chat room metadata',
+        );
+      }
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _applyChatRoomMetadata(Map<String, dynamic> message) async {
+    final ip = _chatRoomIp;
+    final port = _chatRoomPort;
+    final code = _chatRoomCode;
+    final nameValue = message['name'];
+    final descriptionValue = message['description'];
+    final avatarValue = message['avatar'];
+    if (ip == null ||
+        port == null ||
+        code == null ||
+        message['room_code'] != code ||
+        nameValue is! String ||
+        nameValue.trim().isEmpty ||
+        nameValue.trim().length > 80 ||
+        (descriptionValue != null &&
+            (descriptionValue is! String ||
+                descriptionValue.trim().length > 1000)) ||
+        (avatarValue != null &&
+            (avatarValue is! String || avatarValue.length > 700 * 1024))) {
+      throw const FormatException('Host sent invalid chat room metadata.');
+    }
+
+    final name = nameValue.trim();
+    final description =
+        descriptionValue is String && descriptionValue.trim().isNotEmpty
+        ? descriptionValue.trim()
+        : null;
+    final avatar = avatarValue is String && avatarValue.trim().isNotEmpty
+        ? avatarValue.trim()
+        : null;
+    _chatRoomName = name;
+    _chatRoomDescription = description;
+    _chatRoomAvatarUrl = avatar;
+    _chatSharedAvatar = avatar;
+    await _localDatabase.updateRoomMetadata(
+      roomId: code,
+      roomName: name,
+      roomCode: code,
+      roomLink: ChatRoomLink(ip: ip, port: port, code: code).build(),
+      isHost: false,
+      description: description,
+      avatar: avatar,
+    );
+    _chatMetadataRevision++;
+    if (!_disposed) notifyListeners();
+    final completer = _chatJoinCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(true);
+    }
   }
 
   Future<void> joinChatRoom({
@@ -773,10 +896,8 @@ class SignalingService extends ChangeNotifier {
     if (normalizedIp.isEmpty) {
       throw const SignalingException('Enter the chat room host IP.');
     }
-    if (normalizedRoomName.isEmpty || normalizedRoomName.length > 80) {
-      throw const SignalingException(
-        'Room name must be between 1 and 80 characters.',
-      );
+    if (normalizedRoomName.length > 80) {
+      throw const SignalingException('Room name cannot exceed 80 characters.');
     }
     if (normalizedDisplayName.isEmpty || normalizedDisplayName.length > 40) {
       throw const SignalingException(
@@ -794,12 +915,18 @@ class SignalingService extends ChangeNotifier {
     final trustToken = preferences.getString(
       _chatGuestTrustPreferenceKey(normalizedIp, normalizedRoomCode),
     );
-    await _loadChatRoomHistory(normalizedRoomName);
+    if (normalizedRoomName.isNotEmpty) {
+      await _loadChatRoomHistory(normalizedRoomName);
+    } else {
+      _chatRoomMessages.clear();
+    }
     final channel = WebSocketChannel.connect(
       Uri(scheme: 'ws', host: normalizedIp, port: port, path: '/ws'),
     );
     _chatClientChannel = channel;
-    _chatRoomName = normalizedRoomName;
+    _chatRoomName = normalizedRoomName.isEmpty
+        ? normalizedRoomCode
+        : normalizedRoomName;
     _chatRoomIp = normalizedIp;
     _chatRoomPort = port;
     _chatRoomCode = normalizedRoomCode;
@@ -914,6 +1041,9 @@ class SignalingService extends ChangeNotifier {
     _chatRoomPort = null;
     _chatDisplayName = null;
     _chatRoomCode = null;
+    _chatRoomDescription = null;
+    _chatRoomAvatarUrl = null;
+    _chatSharedAvatar = null;
     _isChatRoomHost = false;
     _chatRoomMessages.clear();
     _chatTrustTokens.clear();
@@ -1002,14 +1132,12 @@ class SignalingService extends ChangeNotifier {
           _sendProtocolError(channel, 'Expected a join_request message.');
           return;
         }
-        final requestedRoomName = decoded['roomName'];
         final requestedRoomCode = decoded['room_code'];
         final requestedName = decoded['display_name'];
         final guestIdValue = decoded['guest_id'];
         final trustTokenValue = decoded['trust_token'];
         final name = requestedName is String ? requestedName.trim() : '';
-        if (requestedRoomName != _chatRoomName ||
-            requestedRoomCode != _chatRoomCode ||
+        if (requestedRoomCode != _chatRoomCode ||
             guestIdValue is! String ||
             !RegExp(r'^[a-f0-9]{64}$').hasMatch(guestIdValue) ||
             name.isEmpty ||
@@ -1138,12 +1266,28 @@ class SignalingService extends ChangeNotifier {
     channel.sink.add(
       jsonEncode({'type': 'chat_joined', 'trust_token': trustToken}),
     );
+    _sendChatRoomMetadata(channel);
     for (final chatMessage in _chatRoomMessages) {
       channel.sink.add(
         jsonEncode(chatMessage.toJson(type: 'chat_text')..['history'] = true),
       );
     }
     notifyListeners();
+  }
+
+  void _sendChatRoomMetadata(WebSocketChannel channel) {
+    final code = _chatRoomCode;
+    final name = _chatRoomName;
+    if (code == null || name == null) return;
+    channel.sink.add(
+      jsonEncode({
+        'type': 'chat_metadata_update',
+        'room_code': code,
+        'name': name,
+        'description': _chatRoomDescription,
+        'avatar': _chatSharedAvatar,
+      }),
+    );
   }
 
   Future<void> _handleChatRoomClientMessage(
@@ -1180,10 +1324,6 @@ class SignalingService extends ChangeNotifier {
           if (!stored) {
             throw StateError('The chat trust token could not be saved.');
           }
-          final completer = _chatJoinCompleter;
-          if (completer != null && !completer.isCompleted) {
-            completer.complete(true);
-          }
           notifyListeners();
           break;
         case 'chat_approval_pending':
@@ -1202,6 +1342,9 @@ class SignalingService extends ChangeNotifier {
               isHistorical: decoded['history'] == true,
             ),
           );
+          break;
+        case 'chat_metadata_update':
+          await _applyChatRoomMetadata(decoded);
           break;
         case 'chat_room_closed':
           _chatClientChannel = null;
@@ -1236,7 +1379,10 @@ class SignalingService extends ChangeNotifier {
     _chatRoomMessages.clear();
     final preferences = await SharedPreferences.getInstance();
     final encoded = preferences.getString('chat_history_$roomName');
-    if (encoded == null) return;
+    if (encoded == null) {
+      _chatRoomPreviews.remove(roomName);
+      return;
+    }
     final decoded = jsonDecode(encoded);
     if (decoded is! List ||
         decoded.any((item) => item is! Map<String, dynamic>)) {
@@ -1251,7 +1397,21 @@ class SignalingService extends ChangeNotifier {
     final messages = uniqueById.values.toList()
       ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
     _chatRoomMessages.addAll(messages);
+    if (messages.isNotEmpty) {
+      _chatRoomPreviews[roomName] = messages.last;
+    } else {
+      _chatRoomPreviews.remove(roomName);
+    }
     notifyListeners();
+  }
+
+  Future<ChatMessage?> loadLastChatRoomMessage(String roomName) async {
+    final messages = await loadRoomHistorySnapshot(roomName);
+    if (messages.isEmpty) return _chatRoomPreviews[roomName];
+    messages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    final latestMessage = messages.last;
+    _chatRoomPreviews[roomName] = latestMessage;
+    return latestMessage;
   }
 
   /// Read-only copy of a room's locally stored history (offline viewers).
@@ -1362,6 +1522,10 @@ class SignalingService extends ChangeNotifier {
       }
     } else {
       _chatRoomMessages[existingIndex] = message;
+    }
+    final roomName = _chatRoomName;
+    if (roomName != null && _chatRoomMessages.isNotEmpty) {
+      _chatRoomPreviews[roomName] = _chatRoomMessages.last;
     }
     if (!_disposed) notifyListeners();
     await _persistChatRoomHistory();

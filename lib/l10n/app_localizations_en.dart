@@ -510,4 +510,95 @@ class AppLocalizationsEn extends AppLocalizations {
   String couldNotSendChatMessage(String error) {
     return 'Could not send chat message: $error';
   }
+
+  @override
+  String get chatsTab => 'Chats';
+
+  @override
+  String get addTab => 'Add';
+
+  @override
+  String get offlineBadge => 'Offline';
+
+  @override
+  String get offlineReadOnly => 'Offline · Read only';
+
+  @override
+  String offlineRoomSubtitle(String roomLink) {
+    return 'Offline · $roomLink';
+  }
+
+  @override
+  String get selectChatPlaceholder => 'Select a chat to start messaging';
+
+  @override
+  String get editGroupInfo => 'Edit Group Info';
+
+  @override
+  String get copyLanLink => 'Copy LAN Link';
+
+  @override
+  String get copyExternalLink => 'Copy External Link';
+
+  @override
+  String get publicIpNotSet => 'Public IP not set';
+
+  @override
+  String get externalLinkCopied =>
+      'External link copied — share it with users outside your network.';
+
+  @override
+  String get groupName => 'Group Name';
+
+  @override
+  String get groupDescription => 'Description';
+
+  @override
+  String get publicIpField => 'Public IP (Router)';
+
+  @override
+  String get publicIpHint => 'e.g., 203.0.113.5';
+
+  @override
+  String get today => 'Today';
+
+  @override
+  String get yesterday => 'Yesterday';
+
+  @override
+  String rehostRoomTitle(String roomName) {
+    return 'Re-host \"$roomName\"?';
+  }
+
+  @override
+  String get rehostRoomBody =>
+      'Your server for this group is offline (the app was restarted or the room was closed). Re-host it now with the same room code, or view the saved history read-only?';
+
+  @override
+  String get viewHistory => 'View history';
+
+  @override
+  String get rehostRoom => 'Re-host';
+
+  @override
+  String deleteRoomTitle(String roomName) {
+    return 'Delete \"$roomName\"?';
+  }
+
+  @override
+  String get deleteRoomBody =>
+      'The room and its local chat history will be removed from this device. Other members are not affected.';
+
+  @override
+  String get deleteChatTitle => 'Delete Chat?';
+
+  @override
+  String get deleteChatConfirmation =>
+      'Are you sure you want to delete this room? This action cannot be undone.';
+
+  @override
+  String get deleteChatCancel => 'Cancel';
+
+  @override
+  String get deleteChatAction => 'Delete';
 }

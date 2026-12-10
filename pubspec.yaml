@@ -50,6 +50,8 @@ dependencies:
   window_manager: ^0.5.2
   hive_ce: ^2.24.0
   path_provider: ^2.1.6
+  image_picker: ^1.2.4
+  image_cropper: ^14.0.0
 
 dev_dependencies:
   flutter_test:

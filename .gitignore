@@ -120,3 +120,5 @@ app.*.symbols
 # Custom ignores
 installer_output/
 .idea/
+# Widget Preview related
+.widget_preview/

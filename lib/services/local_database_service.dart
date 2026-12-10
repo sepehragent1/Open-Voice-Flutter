@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:hive_ce/hive.dart';
 import 'package:path_provider/path_provider.dart';
@@ -42,11 +43,46 @@ class LocalDatabaseService {
     });
   }
 
+  Future<void> updateRoomMetadata({
+    required String roomId,
+    required String roomName,
+    required String roomCode,
+    required String roomLink,
+    required bool isHost,
+    required String? description,
+    required String? avatar,
+  }) async {
+    final box = _roomsBox;
+    if (box == null) {
+      throw StateError('The local chat database is not initialized.');
+    }
+    final existing = box.get(roomId);
+    await box.put(roomId, {
+      'roomId': roomId,
+      'roomName': roomName,
+      'roomCode': roomCode,
+      'roomLink': roomLink,
+      'isHost': isHost,
+      'description': description,
+      'avatar': avatar,
+      'lastMessage': existing?['lastMessage'],
+      'createdAt': existing?['createdAt'] ?? DateTime.now().toIso8601String(),
+      'updatedAt': DateTime.now().toIso8601String(),
+    });
+  }
+
   List<Map<String, dynamic>> getAllRooms() {
     final box = _roomsBox;
     if (box == null) return const [];
-    final rooms = box.values.whereType<Map>().map(Map<String, dynamic>.from).toList();
-    rooms.sort((a, b) => (b['updatedAt'] as String? ?? '').compareTo(a['updatedAt'] as String? ?? ''));
+    final rooms = box.values
+        .whereType<Map>()
+        .map(Map<String, dynamic>.from)
+        .toList();
+    rooms.sort(
+      (a, b) => (b['updatedAt'] as String? ?? '').compareTo(
+        a['updatedAt'] as String? ?? '',
+      ),
+    );
     return rooms;
   }
 
@@ -54,12 +90,18 @@ class LocalDatabaseService {
     await _roomsBox?.delete(roomId);
   }
 
-  static Future<bool> isHostReachable(String host, int port, {Duration timeout = const Duration(seconds: 2)}) async {
+  static Future<bool> isHostReachable(
+    String host,
+    int port, {
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
     if (host.isEmpty) return false;
     HttpClient? client;
     try {
       client = HttpClient()..connectionTimeout = timeout;
-      final request = await client.getUrl(Uri(scheme: 'http', host: host, port: port, path: '/')).timeout(timeout);
+      final request = await client
+          .getUrl(Uri(scheme: 'http', host: host, port: port, path: '/'))
+          .timeout(timeout);
       final response = await request.close().timeout(timeout);
       await response.drain<void>().timeout(timeout);
       return true;
