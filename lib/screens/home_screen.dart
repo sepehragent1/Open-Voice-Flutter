@@ -6,9 +6,11 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -116,15 +118,19 @@ class _CloseActiveChatIntent extends Intent {
   const _CloseActiveChatIntent();
 }
 
+enum _GroupAvatarSource { gallery, files }
+
 class _VoiceChatModeSwitch extends StatefulWidget {
   const _VoiceChatModeSwitch({
     required this.isChatMode,
+    required this.isMobile,
     required this.voiceLabel,
     required this.chatLabel,
     required this.onChanged,
   });
 
   final bool isChatMode;
+  final bool isMobile;
   final String voiceLabel;
   final String chatLabel;
   final ValueChanged<bool> onChanged;
@@ -214,7 +220,11 @@ class _VoiceChatModeSwitchState extends State<_VoiceChatModeSwitch> {
             AnimatedAlign(
               duration: const Duration(milliseconds: 200),
               curve: Curves.fastOutSlowIn,
-              alignment: _selectedChat
+              alignment: widget.isMobile
+                  ? _selectedChat
+                        ? Alignment.centerRight
+                        : Alignment.centerLeft
+                  : _selectedChat
                   ? AlignmentDirectional.centerEnd
                   : AlignmentDirectional.centerStart,
               child: FractionallySizedBox(
@@ -284,6 +294,10 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _displayName;
   List<String> _savedIps = const [];
   List<_SavedChatRoom> _savedChatRooms = const [];
+  final Map<String, bool> _roomOnlineStatus = {};
+  Timer? _statusTimer;
+  bool _isRefreshingRoomStatuses = false;
+  int _observedMessageRevision = 0;
   List<TurnConfig> _turnConfigs = const [];
   int? _selectedTurnConfigIndex;
   SignalingService? _observedSignaling;
@@ -293,6 +307,10 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _statusTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(_refreshRoomOnlineStatus()),
+    );
     _loadDisplayName();
   }
 
@@ -306,12 +324,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     _observedSignaling = signaling;
     _observedMetadataRevision = signaling.chatMetadataRevision;
+    _observedMessageRevision = signaling.chatRoomMessageRevision;
     _signalingListener = _handleSignalingChanged;
     signaling.addListener(_signalingListener!);
   }
 
   @override
   void dispose() {
+    _statusTimer?.cancel();
     if (_observedSignaling != null && _signalingListener != null) {
       _observedSignaling!.removeListener(_signalingListener!);
     }
@@ -326,12 +346,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _handleSignalingChanged() {
     final signaling = _observedSignaling;
-    if (!mounted ||
-        signaling == null ||
-        signaling.chatMetadataRevision == _observedMetadataRevision) {
-      return;
-    }
+    if (!mounted || signaling == null) return;
+    final metadataChanged =
+        signaling.chatMetadataRevision != _observedMetadataRevision;
+    final messagesChanged =
+        signaling.chatRoomMessageRevision != _observedMessageRevision;
+    if (!metadataChanged && !messagesChanged) return;
     _observedMetadataRevision = signaling.chatMetadataRevision;
+    _observedMessageRevision = signaling.chatRoomMessageRevision;
     unawaited(_loadChatRooms());
   }
 
@@ -455,15 +477,56 @@ class _HomeScreenState extends State<HomeScreen> {
           .toList();
       final roomsWithPreviews = await Future.wait(
         rooms.map((room) async {
+          final currentPreview = signaling.lastChatRoomMessageFor(
+            room.roomName,
+          );
+          if (currentPreview != null) {
+            return room.copyWith(lastMessage: currentPreview.text);
+          }
+          if (room.lastMessage != null) return room;
           final latestMessage = await signaling.loadLastChatRoomMessage(
             room.roomName,
           );
           return room.copyWith(lastMessage: latestMessage?.text);
         }),
       );
-      if (mounted) setState(() => _savedChatRooms = roomsWithPreviews);
+      if (mounted) {
+        setState(() => _savedChatRooms = roomsWithPreviews);
+        unawaited(_refreshRoomOnlineStatus());
+      }
     } catch (error) {
       if (mounted) _showError(error);
+    }
+  }
+
+  Future<void> _refreshRoomOnlineStatus() async {
+    if (_isRefreshingRoomStatuses || !mounted) return;
+    _isRefreshingRoomStatuses = true;
+    try {
+      final signaling = _observedSignaling;
+      final updatedStatuses = <String, bool>{};
+      for (final room in List<_SavedChatRoom>.of(_savedChatRooms)) {
+        final parsed = ChatRoomLink.tryParse(room.roomLink);
+        var isReachable =
+            parsed != null &&
+            await LocalDatabaseService.isHostReachable(parsed.ip, parsed.port);
+        if (room.isHost) {
+          isReachable =
+              isReachable &&
+              signaling != null &&
+              signaling.isChatRoomHost &&
+              signaling.chatRoomName == room.roomName;
+        }
+        updatedStatuses[room.roomLink] = isReachable;
+      }
+      if (!mounted) return;
+      setState(() {
+        _roomOnlineStatus
+          ..clear()
+          ..addAll(updatedStatuses);
+      });
+    } finally {
+      _isRefreshingRoomStatuses = false;
     }
   }
 
@@ -516,12 +579,10 @@ class _HomeScreenState extends State<HomeScreen> {
         displayName: displayName,
         roomCode: roomCode,
       );
-      final sharedAvatar = await _encodeAvatarForSignaling(avatar);
       await signaling.updateChatRoomMetadata(
         name: name,
         description: description,
         avatar: avatar,
-        sharedAvatar: sharedAvatar,
       );
       final roomLink = signaling.chatRoomLink ?? initialRoomLink;
       await _rememberChatRoom(
@@ -554,19 +615,79 @@ class _HomeScreenState extends State<HomeScreen> {
     final isPersian = Localizations.localeOf(context).languageCode == 'fa';
     setState(() => _isPickingAvatar = true);
     try {
-      final pickedImage = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 85,
-      );
-      if (pickedImage == null || !mounted) return;
+      final source = Platform.isWindows
+          ? _GroupAvatarSource.files
+          : await showModalBottomSheet<_GroupAvatarSource>(
+              context: context,
+              showDragHandle: true,
+              builder: (sheetContext) => SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ListTile(
+                        leading: const Icon(Icons.photo_library_outlined),
+                        title: Text(AppLocalizations.of(context)!.gallery),
+                        onTap: () =>
+                            Navigator.of(sheetContext)
+                                .pop(_GroupAvatarSource.gallery),
+                      ),
+                      ListTile(
+                        leading: const Icon(Icons.folder_open_rounded),
+                        title: Text(AppLocalizations.of(context)!.files),
+                        onTap: () =>
+                            Navigator.of(sheetContext)
+                                .pop(_GroupAvatarSource.files),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+      if (source == null || !mounted) return;
+      if (!await _requestAvatarPermission()) return;
 
-      late final Uint8List avatarBytes;
-      late final String extension;
+      final String? sourcePath;
+      if (source == _GroupAvatarSource.gallery && !Platform.isWindows) {
+        final pickedImage = await ImagePicker().pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 1600,
+          maxHeight: 1600,
+          imageQuality: 85,
+        );
+        sourcePath = pickedImage?.path;
+      } else {
+        final file = await FilePicker.pickFile(
+          type: Platform.isAndroid ? FileType.custom : FileType.image,
+          allowedExtensions: Platform.isAndroid
+              ? const [
+                  'jpg',
+                  'jpeg',
+                  'png',
+                  'webp',
+                  'bmp',
+                  'gif',
+                  'heic',
+                  'heif',
+                ]
+              : null,
+        );
+        sourcePath = file?.path;
+      }
+      if (sourcePath == null || !mounted) return;
+      final sourceFile = File(sourcePath);
+      if (!await sourceFile.exists()) {
+        throw FileSystemException('The selected image could not be opened.');
+      }
+      if (await sourceFile.length() > 20 * 1024 * 1024) {
+        throw StateError('Choose an image smaller than 20 MB.');
+      }
+      if (!mounted) return;
+
       if (Platform.isAndroid || Platform.isIOS) {
         final croppedImage = await ImageCropper().cropImage(
-          sourcePath: pickedImage.path,
+          sourcePath: sourcePath,
           aspectRatio: const CropAspectRatio(ratioX: 1, ratioY: 1),
           maxWidth: 256,
           maxHeight: 256,
@@ -591,26 +712,43 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         );
         if (croppedImage == null) return;
-        avatarBytes = await File(croppedImage.path).readAsBytes();
-        extension = '.jpg';
+        final avatarPath = await _persistGroupAvatarFile(
+          croppedImage.path,
+          '.jpg',
+        );
+        if (!mounted) return;
+        setState(() => _selectedGroupAvatarPath = avatarPath);
       } else {
         final croppedBytes = await showDialog<Uint8List>(
           context: context,
-          builder: (_) => _DesktopAvatarCropDialog(imagePath: pickedImage.path),
+          builder: (_) => _DesktopAvatarCropDialog(imagePath: sourcePath!),
         );
         if (croppedBytes == null) return;
-        avatarBytes = croppedBytes;
-        extension = '.png';
+        final avatarPath = await _persistGroupAvatar(croppedBytes, '.png');
+        if (!mounted) return;
+        setState(() => _selectedGroupAvatarPath = avatarPath);
       }
-      final avatarPath = await _persistGroupAvatar(avatarBytes, extension);
-
-      if (!mounted) return;
-      setState(() => _selectedGroupAvatarPath = avatarPath);
     } catch (error) {
       if (mounted) _showError(error);
     } finally {
       if (mounted) setState(() => _isPickingAvatar = false);
     }
+  }
+
+  Future<bool> _requestAvatarPermission() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return true;
+    var status = await Permission.photos.request();
+    if (status.isGranted || status.isLimited) return true;
+    if (Platform.isAndroid) {
+      status = await Permission.storage.request();
+      if (status.isGranted || status.isLimited) return true;
+    }
+    if (mounted) {
+      _showError(
+        SignalingException(AppLocalizations.of(context)!.photoPermissionDenied),
+      );
+    }
+    return false;
   }
 
   Future<String> _persistGroupAvatar(List<int> bytes, String extension) async {
@@ -626,36 +764,26 @@ class _HomeScreenState extends State<HomeScreen> {
     return path;
   }
 
-  Future<String?> _encodeAvatarForSignaling(String? avatarPath) async {
-    final trimmedPath = avatarPath?.trim();
-    if (trimmedPath == null || trimmedPath.isEmpty) return null;
-    final uri = Uri.tryParse(trimmedPath);
-    if (uri?.scheme == 'http' || uri?.scheme == 'https') return trimmedPath;
-    if (uri?.scheme == 'data') return trimmedPath;
-
-    final avatarFile = File(trimmedPath);
-    if (!await avatarFile.exists()) {
-      throw FileSystemException(
-        'The selected group picture was not found.',
-        trimmedPath,
-      );
-    }
-    if (await avatarFile.length() > 512 * 1024) {
-      throw StateError(
-        'The group picture is too large to include in the invite link.',
-      );
-    }
-    final bytes = await avatarFile.readAsBytes();
-    final extension = trimmedPath.toLowerCase();
-    final mimeType = extension.endsWith('.jpg') || extension.endsWith('.jpeg')
-        ? 'image/jpeg'
-        : 'image/png';
-    return 'data:$mimeType;base64,${base64Encode(bytes)}';
+  Future<String> _persistGroupAvatarFile(
+    String sourcePath,
+    String extension,
+  ) async {
+    final supportDirectory = await getApplicationSupportDirectory();
+    final avatarDirectory = Directory(
+      '${supportDirectory.path}${Platform.pathSeparator}group_avatars',
+    );
+    await avatarDirectory.create(recursive: true);
+    final path =
+        '${avatarDirectory.path}${Platform.pathSeparator}'
+        'avatar_${DateTime.now().microsecondsSinceEpoch}$extension';
+    await File(sourcePath).copy(path);
+    return path;
   }
 
   Future<void> _joinChatRoom({
     String? roomLink,
     _SavedChatRoom? savedRoom,
+    bool openOfflineOnFailure = false,
   }) async {
     final displayName = _displayName?.trim() ?? '';
     final rawLink = (roomLink ?? _chatRoomLinkController.text).trim();
@@ -683,6 +811,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _isJoiningChatRoom = true;
     });
     final signaling = context.read<SignalingService>();
+    var connectionEstablished = false;
     try {
       await signaling.joinChatRoom(
         hostIp: parsed.ip,
@@ -691,6 +820,7 @@ class _HomeScreenState extends State<HomeScreen> {
         roomName: knownRoomName,
         displayName: displayName,
       );
+      connectionEstablished = true;
       final name = signaling.chatRoomName?.trim() ?? '';
       if (name.isEmpty) {
         throw StateError('The host did not send the room name.');
@@ -715,7 +845,20 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       _openChatRoomScreen(roomName: name, roomLink: roomLink, isHost: false);
     } catch (error) {
-      if (mounted) _showError(error);
+      if (openOfflineOnFailure &&
+          !connectionEstablished &&
+          savedRoom != null &&
+          mounted) {
+        _openChatRoomScreen(
+          roomName: savedRoom.roomName,
+          roomLink: savedRoom.roomLink,
+          isHost: savedRoom.isHost,
+          description: savedRoom.description,
+          isOffline: true,
+        );
+      } else if (mounted) {
+        _showError(error);
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -744,6 +887,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required String roomName,
     required String roomLink,
     required bool isHost,
+    String? description,
     bool isOffline = false,
   }) {
     if (_isWideLayout) {
@@ -761,6 +905,7 @@ class _HomeScreenState extends State<HomeScreen> {
           username: _displayName ?? '',
           roomLink: roomLink,
           isHost: isHost,
+          roomDescription: description,
           isOffline: isOffline,
         ),
       ),
@@ -769,11 +914,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _openSavedChatRoom(_SavedChatRoom room) async {
     if (_isStartingRoom) return;
-    final displayName = _displayName?.trim() ?? '';
-    if (displayName.isEmpty) {
-      _showError(const SignalingException('Enter your display name.'));
-      return;
-    }
     final signaling = context.read<SignalingService>();
     final parsed = ChatRoomLink.tryParse(room.roomLink);
     void openReadOnly() {
@@ -782,43 +922,44 @@ class _HomeScreenState extends State<HomeScreen> {
         roomName: room.roomName,
         roomLink: room.roomLink,
         isHost: room.isHost,
+        description: room.description,
         isOffline: true,
       );
     }
 
     if (room.isHost) {
-      // Our server only lives in this process: if we are hosting this exact
-      // room, open it directly; otherwise it died with the last session.
-      if (signaling.isChatRoomHost && signaling.chatRoomName == room.roomName) {
-        if (!mounted) return;
+      final isCurrentlyHostingThisRoom =
+          parsed != null &&
+          signaling.isChatRoomHost &&
+          signaling.chatRoomCode == parsed.code;
+      if (isCurrentlyHostingThisRoom) {
         _openChatRoomScreen(
           roomName: signaling.chatRoomName!,
           roomLink: signaling.chatRoomLink!,
           isHost: true,
+          description: room.description,
         );
         return;
       }
+
+      final l10n = AppLocalizations.of(context)!;
       final choice = await showDialog<String>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: Text('Re-host "${room.roomName}"?'),
-          content: const Text(
-            'Your server for this group is offline (the app was restarted or '
-            'the room was closed). Re-host it now with the same room code, or '
-            'view the saved history read-only?',
-          ),
+          title: Text(l10n.rehostDialogTitle),
+          content: Text(l10n.rehostDialogMessage),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop('cancel'),
-              child: const Text('Cancel'),
+              child: Text(l10n.cancel),
             ),
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop('history'),
-              child: const Text('View history'),
+              child: Text(l10n.viewHistory),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop('rehost'),
-              child: const Text('Re-host'),
+              child: Text(l10n.rehostRoom),
             ),
           ],
         ),
@@ -837,23 +978,38 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    // Guest room: probe the host with a lightweight HTTP ping first.
     final reachable =
         parsed != null &&
         parsed.ip.isNotEmpty &&
         await LocalDatabaseService.isHostReachable(parsed.ip, parsed.port);
     if (!mounted) return;
-    if (reachable) {
-      await _joinChatRoom(roomLink: room.roomLink, savedRoom: room);
+    if (!reachable) {
+      openReadOnly();
       return;
     }
-    openReadOnly();
+
+    final endpointIsHostingAnotherRoom =
+        signaling.isChatRoomHost &&
+        signaling.chatRoomIp == parsed.ip &&
+        signaling.chatRoomPort == parsed.port &&
+        signaling.chatRoomCode != parsed.code;
+    if (endpointIsHostingAnotherRoom) {
+      openReadOnly();
+      return;
+    }
+
+    await _joinChatRoom(
+      roomLink: room.roomLink,
+      savedRoom: room,
+      openOfflineOnFailure: true,
+    );
   }
 
   Future<void> _showDesktopRoomMenu(
     _SavedChatRoom room,
     TapUpDetails details,
   ) async {
+    final l10n = AppLocalizations.of(context)!;
     final screenSize = MediaQuery.sizeOf(context);
     final position = RelativeRect.fromLTRB(
       details.globalPosition.dx,
@@ -866,42 +1022,161 @@ class _HomeScreenState extends State<HomeScreen> {
       position: position,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       items: [
+        if (room.isHost)
+          PopupMenuItem(
+            value: 'copyLan',
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+            child: Text(l10n.copyLanLink),
+          ),
+        if (room.isHost)
+          PopupMenuItem(
+            value: 'copyPublic',
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+            child: Text(l10n.copyPublicLink),
+          ),
         PopupMenuItem(
           value: 'delete',
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-          child: Text(AppLocalizations.of(context)!.delete),
+          child: Text(l10n.delete),
         ),
       ],
     );
-    if (action == 'delete') await _deleteSavedRoom(room);
+    await _handleSavedRoomMenuAction(room, action);
   }
 
   Future<void> _showMobileRoomMenu(_SavedChatRoom room) async {
-    final shouldDelete = await showModalBottomSheet<bool>(
+    final l10n = AppLocalizations.of(context)!;
+    final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (sheetContext) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: ListTile(
-            minTileHeight: 72,
-            leading: Icon(
-              Icons.delete_outline_rounded,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            title: Text(
-              AppLocalizations.of(context)!.delete,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: Theme.of(context).colorScheme.error,
-                fontWeight: FontWeight.w600,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (room.isHost)
+                ListTile(
+                  leading: const Icon(Icons.link_rounded),
+                  title: Text(l10n.copyLanLink),
+                  onTap: () => Navigator.of(sheetContext).pop('copyLan'),
+                ),
+              if (room.isHost)
+                ListTile(
+                  leading: const Icon(Icons.public_rounded),
+                  title: Text(l10n.copyPublicLink),
+                  onTap: () => Navigator.of(sheetContext).pop('copyPublic'),
+                ),
+              ListTile(
+                minTileHeight: 72,
+                leading: Icon(
+                  Icons.delete_outline_rounded,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                title: Text(
+                  l10n.delete,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onTap: () => Navigator.of(sheetContext).pop('delete'),
               ),
-            ),
-            onTap: () => Navigator.of(sheetContext).pop(true),
+            ],
           ),
         ),
       ),
     );
-    if (shouldDelete == true) await _deleteSavedRoom(room);
+    await _handleSavedRoomMenuAction(room, action);
+  }
+
+  Future<void> _handleSavedRoomMenuAction(
+    _SavedChatRoom room,
+    String? action,
+  ) async {
+    switch (action) {
+      case 'delete':
+        await _deleteSavedRoom(room);
+        return;
+      case 'copyLan':
+        await _copySavedLanLink(room);
+        return;
+      case 'copyPublic':
+        await _copySavedPublicLink(room);
+        return;
+    }
+  }
+
+  Future<void> _copySavedLanLink(_SavedChatRoom room) async {
+    await Clipboard.setData(ClipboardData(text: room.roomLink));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(AppLocalizations.of(context)!.roomLinkCopied)),
+    );
+  }
+
+  Future<void> _copySavedPublicLink(_SavedChatRoom room) async {
+    final l10n = AppLocalizations.of(context)!;
+    final parsed = ChatRoomLink.tryParse(room.roomLink);
+    if (parsed == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(l10n.invalidRoomLink)));
+      return;
+    }
+
+    final signaling = context.read<SignalingService>();
+    final isCurrentHost =
+        signaling.isChatRoomHost && signaling.chatRoomCode == parsed.code;
+    var publicIp = isCurrentHost ? signaling.chatRoomPublicIp : null;
+    if (publicIp == null || publicIp.trim().isEmpty) {
+      final controller = TextEditingController();
+      try {
+        publicIp = await showDialog<String>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(l10n.publicIpDialogTitle),
+            content: TextField(
+              controller: controller,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                labelText: l10n.publicIpField,
+                hintText: l10n.publicIpHint,
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text(l10n.cancel),
+              ),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop(controller.text.trim()),
+                child: Text(l10n.copy),
+              ),
+            ],
+          ),
+        );
+      } finally {
+        controller.dispose();
+      }
+    }
+    if (!mounted || publicIp == null) return;
+    final normalizedIp = publicIp.trim();
+    if (!_isValidIpv4(normalizedIp)) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(l10n.enterValidIpv4)));
+      return;
+    }
+    if (isCurrentHost) signaling.setChatRoomPublicIp(normalizedIp);
+    final link = ChatRoomLink(
+      ip: normalizedIp,
+      port: parsed.port,
+      code: parsed.code,
+    ).build();
+    await Clipboard.setData(ClipboardData(text: link));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(l10n.publicLinkCopied)));
   }
 
   Future<void> _deleteSavedRoom(_SavedChatRoom room) async {
@@ -1137,7 +1412,10 @@ class _HomeScreenState extends State<HomeScreen> {
         parts.every((part) {
           if (part.isEmpty || part.length > 3) return false;
           final octet = int.tryParse(part);
-          return octet != null && octet <= 255;
+          return octet != null &&
+              part == octet.toString() &&
+              octet >= 0 &&
+              octet <= 255;
         });
   }
 
@@ -1261,6 +1539,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final l10n = AppLocalizations.of(context)!;
     return _VoiceChatModeSwitch(
       isChatMode: _isChatMode,
+      isMobile: MediaQuery.sizeOf(context).width <= 800,
       voiceLabel: l10n.voice,
       chatLabel: l10n.chat,
       onChanged: _selectMode,
@@ -1302,6 +1581,7 @@ class _HomeScreenState extends State<HomeScreen> {
       username: _displayName ?? '',
       roomLink: room.roomLink,
       isHost: room.isHost,
+      roomDescription: room.description,
       isOffline: _activeChatRoomOffline,
       alwaysShowExternalLink: true,
       leaveOnDispose: false,
@@ -1339,19 +1619,23 @@ class _HomeScreenState extends State<HomeScreen> {
           final room = _savedChatRooms[index];
           final isDesktop = MediaQuery.sizeOf(context).width > 800;
           final roomCode = ChatRoomLink.tryParse(room.roomLink)?.code;
+          final isOnline = _roomOnlineStatus[room.roomLink] ?? false;
           final currentRoomAvatar =
-              signaling.chatRoomName == room.roomName &&
+              isOnline &&
+                  signaling.chatRoomName == room.roomName &&
                   signaling.chatRoomCode == roomCode
               ? signaling.chatRoomAvatarUrl
               : null;
-          final avatarPath = room.avatar ?? currentRoomAvatar;
+          final avatarPath = isOnline
+              ? currentRoomAvatar ?? room.avatar
+              : room.avatar;
           final avatarUri = Uri.tryParse(avatarPath ?? '');
           final ImageProvider? avatarImage;
           if (avatarUri == null || avatarPath == null) {
             avatarImage = null;
           } else if (avatarUri.scheme == 'http' ||
               avatarUri.scheme == 'https') {
-            avatarImage = NetworkImage(avatarUri.toString());
+            avatarImage = isOnline ? NetworkImage(avatarUri.toString()) : null;
           } else if (avatarUri.scheme == 'file') {
             avatarImage = FileImage(File(avatarUri.toFilePath()));
           } else if (avatarUri.scheme == 'data') {
@@ -1381,17 +1665,6 @@ class _HomeScreenState extends State<HomeScreen> {
           final latestMessage =
               signaling.lastChatRoomMessageFor(room.roomName)?.text ??
               room.lastMessage;
-          final isLightTheme = Theme.of(context).brightness == Brightness.light;
-          final badgeForeground = isLightTheme
-              ? colorScheme.onSurface
-              : room.isHost
-              ? const Color(0xFF80D8FF)
-              : const Color(0xFF9CFFC4);
-          final badgeBackground = isLightTheme
-              ? colorScheme.surfaceContainerHighest.withValues(alpha: 0.45)
-              : room.isHost
-              ? const Color(0xFF153D70)
-              : const Color(0xFF174B33);
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onSecondaryTapUp: isDesktop
@@ -1401,48 +1674,63 @@ class _HomeScreenState extends State<HomeScreen> {
             child: ListTile(
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 16,
-                vertical: 8,
+                vertical: 12,
               ),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14),
               ),
               leading: CircleAvatar(
+                radius: 28,
                 backgroundImage: avatarImage,
                 child: avatarImage == null
-                    ? const Icon(Icons.groups_rounded)
+                    ? const Icon(Icons.forum_rounded)
                     : null,
               ),
               title: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
-                    child: Text(
-                      room.roomName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            room.roomName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: isOnline ? Colors.green : Colors.grey,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
-                      vertical: 3,
+                      vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: badgeBackground,
+                      color: room.isHost
+                          ? colorScheme.primary.withValues(alpha: 0.15)
+                          : Colors.green.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(
-                        color: badgeForeground.withValues(
-                          alpha: isLightTheme ? 0.35 : 0.8,
-                        ),
-                        width: 0.8,
+                        color: room.isHost ? colorScheme.primary : Colors.green,
                       ),
                     ),
                     child: Text(
                       room.isHost ? l10n.hostedRoom : l10n.joinedRoom,
                       style: TextStyle(
-                        color: badgeForeground,
+                        color: room.isHost ? colorScheme.primary : Colors.green,
                         fontSize: 10,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
                   ),
@@ -1501,6 +1789,62 @@ class _HomeScreenState extends State<HomeScreen> {
       key: const ValueKey('create-group-form'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Center(
+          child: Column(
+            children: [
+              GestureDetector(
+                onTap: _isPickingAvatar ? null : _selectGroupAvatar,
+                child: SizedBox(
+                  width: 100,
+                  height: 100,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      CircleAvatar(
+                        radius: 50,
+                        backgroundColor: colorScheme.surfaceContainerHighest,
+                        backgroundImage: _selectedGroupAvatarPath == null
+                            ? null
+                            : FileImage(File(_selectedGroupAvatarPath!)),
+                        child: _selectedGroupAvatarPath != null
+                            ? null
+                            : _isPickingAvatar
+                            ? const SizedBox.square(
+                                dimension: 28,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                ),
+                              )
+                            : Icon(
+                                Icons.person_rounded,
+                                size: 44,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                      ),
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: CircleAvatar(
+                          radius: 18,
+                          backgroundColor: colorScheme.primary,
+                          foregroundColor: colorScheme.onPrimary,
+                          child: const Icon(Icons.add_rounded, size: 22),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                profilePictureLabel,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: colorScheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
         TextField(
           controller: _chatRoomNameController,
           textCapitalization: TextCapitalization.sentences,
@@ -1522,37 +1866,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(height: 20),
-        Row(
-          children: [
-            CircleAvatar(
-              radius: 28,
-              backgroundColor: colorScheme.surfaceContainerHighest,
-              backgroundImage: _selectedGroupAvatarPath == null
-                  ? null
-                  : FileImage(File(_selectedGroupAvatarPath!)),
-              child: _selectedGroupAvatarPath != null
-                  ? null
-                  : _isPickingAvatar
-                  ? const SizedBox.square(
-                      dimension: 22,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : Icon(
-                      Icons.add_a_photo_outlined,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: _isPickingAvatar ? null : _selectGroupAvatar,
-                icon: const Icon(Icons.add_photo_alternate_outlined),
-                label: Text(profilePictureLabel),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 24),
         FilledButton.icon(
           onPressed:
               _isStartingRoom || _isLoadingUsername || _displayName == null

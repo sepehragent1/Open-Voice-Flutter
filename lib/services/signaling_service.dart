@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:network_info_plus/network_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
@@ -200,21 +201,24 @@ class SignalingService extends ChangeNotifier {
   final Map<String, String> _chatTrustTokens = {};
   Future<void> _chatHistoryWriteQueue = Future<void>.value();
   Completer<bool>? _chatJoinCompleter;
+  String? _activeChatViewRoomCode;
+  int _chatRoomMessageRevision = 0;
   String? _chatRoomName;
   String? _chatRoomDescription;
   String? _chatRoomAvatarUrl; // For later
-  String? _chatSharedAvatar;
   String? _chatRoomPublicIp;
   int _chatMetadataRevision = 0;
 
   String? get chatRoomDescription => _chatRoomDescription;
   String? get chatRoomAvatarUrl => _chatRoomAvatarUrl;
   int get chatMetadataRevision => _chatMetadataRevision;
+  int get chatRoomMessageRevision => _chatRoomMessageRevision;
   String? _chatRoomIp;
   int? _chatRoomPort;
   String? _chatDisplayName;
   String? _chatRoomCode;
   bool _isChatRoomHost = false;
+  bool _isHostOnline = false;
   final Set<String> _pendingPeerNotifications = {};
   final WebRtcService _webRtcService = WebRtcService();
   final SoundEffectsService _soundEffects;
@@ -232,6 +236,7 @@ class SignalingService extends ChangeNotifier {
       _chatRoomPreviews[roomName];
   bool get isInChatRoom => _chatServer != null || _chatClientChannel != null;
   bool get isChatRoomHost => _isChatRoomHost;
+  bool get isHostOnline => _isHostOnline;
   String? get chatRoomName => _chatRoomName;
   String? get chatRoomIp => _chatRoomIp;
   int? get chatRoomPort => _chatRoomPort;
@@ -245,6 +250,32 @@ class SignalingService extends ChangeNotifier {
       port: _chatRoomPort ?? ChatRoomLink.legacyDefaultPort,
       code: code,
     ).build();
+  }
+
+  String? get activeChatRoomLink => _isHostOnline ? chatRoomLink : null;
+
+  void setActiveChatRoomView(String? roomCode) {
+    _activeChatViewRoomCode = roomCode;
+  }
+
+  void clearActiveChatRoomView(String roomCode) {
+    if (_activeChatViewRoomCode == roomCode) {
+      _activeChatViewRoomCode = null;
+    }
+  }
+
+  Future<int?> markChatRoomRead({
+    required String roomCode,
+    required int messageCount,
+  }) async {
+    final unreadCount = _localDatabase.unreadCountForRoom(roomCode);
+    final firstUnreadIndex = unreadCount > 0 && messageCount > 0
+        ? math.max(0, messageCount - unreadCount)
+        : null;
+    await _localDatabase.clearUnreadCount(roomCode);
+    _chatRoomMessageRevision++;
+    if (!_disposed) notifyListeners();
+    return firstUnreadIndex;
   }
 
   String? get chatRoomExternalLink {
@@ -728,7 +759,6 @@ class SignalingService extends ChangeNotifier {
     _chatRoomName = normalizedRoomName;
     _chatRoomDescription = null;
     _chatRoomAvatarUrl = null;
-    _chatSharedAvatar = null;
     _chatDisplayName = normalizedDisplayName;
     _chatRoomPort = _chatDefaultPort;
     _isChatRoomHost = true;
@@ -749,16 +779,23 @@ class SignalingService extends ChangeNotifier {
         pingInterval: const Duration(seconds: 15),
       );
       final handler = const Pipeline().addHandler((request) {
-        if (request.url.path != 'ws') {
-          return Response.notFound('Not found');
+        if (request.url.path == 'ws') {
+          return socketHandler(request);
         }
-        return socketHandler(request);
+        if (request.method == 'GET' &&
+            request.url.pathSegments.length == 3 &&
+            request.url.pathSegments.first == 'avatar') {
+          return _serveChatRoomAvatar(request);
+        }
+        return Response.notFound('Not found');
       });
       _chatServer = await shelf_io.serve(
         handler,
         InternetAddress.anyIPv4,
         _chatDefaultPort,
       );
+      _isHostOnline = true;
+      _broadcastChatPresence(online: true);
       notifyListeners();
       return chatRoomLink!;
     } catch (error) {
@@ -771,7 +808,6 @@ class SignalingService extends ChangeNotifier {
     String? name,
     String? description,
     String? avatar,
-    String? sharedAvatar,
   }) {
     if (!_isChatRoomHost) return Future<void>.value();
     if (name != null && name.trim().isNotEmpty) {
@@ -784,9 +820,6 @@ class SignalingService extends ChangeNotifier {
     }
     if (avatar != null) {
       _chatRoomAvatarUrl = avatar.trim().isEmpty ? null : avatar.trim();
-    }
-    if (sharedAvatar != null || avatar?.trim().isEmpty == true) {
-      _chatSharedAvatar = sharedAvatar;
     }
     return _persistAndBroadcastChatRoomMetadata();
   }
@@ -815,7 +848,7 @@ class SignalingService extends ChangeNotifier {
       'room_code': code,
       'name': name,
       'description': _chatRoomDescription,
-      'avatar': _chatSharedAvatar,
+      'avatar': _chatAvatarEndpointPath(),
     });
     for (final channel in _chatClients.keys.toList()) {
       try {
@@ -829,6 +862,50 @@ class SignalingService extends ChangeNotifier {
       }
     }
     if (!_disposed) notifyListeners();
+  }
+
+  String? _chatAvatarEndpointPath() {
+    final avatarPath = _chatRoomAvatarUrl;
+    final code = _chatRoomCode;
+    if (!_isChatRoomHost || avatarPath == null || code == null) return null;
+    final file = File(avatarPath);
+    final fileName = file.uri.pathSegments.lastOrNull;
+    if (fileName == null ||
+        !RegExp(
+          r'^[A-Za-z0-9_-]+\.(?:jpg|jpeg|png)$',
+          caseSensitive: false,
+        ).hasMatch(fileName)) {
+      return null;
+    }
+    return Uri(pathSegments: ['avatar', code, fileName]).path;
+  }
+
+  Future<Response> _serveChatRoomAvatar(Request request) async {
+    final segments = request.url.pathSegments;
+    final code = _chatRoomCode;
+    final avatarPath = _chatRoomAvatarUrl;
+    if (!_isChatRoomHost ||
+        code == null ||
+        avatarPath == null ||
+        segments.length != 3 ||
+        segments[1] != code ||
+        segments[2] != File(avatarPath).uri.pathSegments.last) {
+      return Response.notFound('Not found');
+    }
+    final file = File(avatarPath);
+    if (!await file.exists()) return Response.notFound('Not found');
+    final size = await file.length();
+    if (size > 512 * 1024) return Response(413);
+    final lowerPath = avatarPath.toLowerCase();
+    final contentType = lowerPath.endsWith('.png') ? 'image/png' : 'image/jpeg';
+    return Response.ok(
+      file.openRead(),
+      headers: {
+        'content-type': contentType,
+        'cache-control': 'no-store',
+        'content-length': '$size',
+      },
+    );
   }
 
   Future<void> _applyChatRoomMetadata(Map<String, dynamic> message) async {
@@ -858,13 +935,36 @@ class SignalingService extends ChangeNotifier {
         descriptionValue is String && descriptionValue.trim().isNotEmpty
         ? descriptionValue.trim()
         : null;
-    final avatar = avatarValue is String && avatarValue.trim().isNotEmpty
-        ? avatarValue.trim()
-        : null;
+    String? avatar;
+    if (avatarValue is String && avatarValue.trim().isNotEmpty) {
+      final parsedAvatar = Uri.tryParse(avatarValue);
+      if (parsedAvatar == null ||
+          parsedAvatar.hasScheme ||
+          parsedAvatar.pathSegments.length != 3 ||
+          parsedAvatar.pathSegments[0] != 'avatar' ||
+          parsedAvatar.pathSegments[1] != code ||
+          !RegExp(
+            r'^[A-Za-z0-9_-]+\.(?:jpg|jpeg|png)$',
+            caseSensitive: false,
+          ).hasMatch(parsedAvatar.pathSegments[2])) {
+        throw const FormatException('Host sent an invalid group picture path.');
+      }
+      final avatarUri = Uri(
+        scheme: 'http',
+        host: ip,
+        port: port,
+        path: parsedAvatar.path,
+      );
+      try {
+        avatar = await _cacheChatRoomAvatar(avatarUri, code);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'caching the group picture');
+        avatar = _cachedChatRoomAvatar(code);
+      }
+    }
     _chatRoomName = name;
     _chatRoomDescription = description;
     _chatRoomAvatarUrl = avatar;
-    _chatSharedAvatar = avatar;
     await _localDatabase.updateRoomMetadata(
       roomId: code,
       roomName: name,
@@ -874,12 +974,91 @@ class SignalingService extends ChangeNotifier {
       description: description,
       avatar: avatar,
     );
+    if (avatar != null) {
+      await _localDatabase.upsertRoom(
+        roomId: code,
+        roomName: name,
+        roomCode: code,
+        roomLink: ChatRoomLink(ip: ip, port: port, code: code).build(),
+        isHost: false,
+        description: description,
+        avatar: avatar,
+      );
+    }
     _chatMetadataRevision++;
     if (!_disposed) notifyListeners();
     final completer = _chatJoinCompleter;
     if (completer != null && !completer.isCompleted) {
       completer.complete(true);
     }
+  }
+
+  Future<String> _cacheChatRoomAvatar(Uri uri, String roomCode) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 5));
+      final response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
+      if (response.statusCode != HttpStatus.ok) {
+        throw HttpException(
+          'The group picture request returned ${response.statusCode}.',
+          uri: uri,
+        );
+      }
+      if (response.contentLength > 512 * 1024) {
+        throw const FormatException('The group picture exceeds 512 KB.');
+      }
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 5))) {
+        if (bytes.length + chunk.length > 512 * 1024) {
+          throw const FormatException('The group picture exceeds 512 KB.');
+        }
+        bytes.addAll(chunk);
+      }
+      if (bytes.isEmpty) {
+        throw const FormatException('The group picture is empty.');
+      }
+
+      final fileName = uri.pathSegments.last;
+      final extension = fileName.substring(fileName.lastIndexOf('.') + 1);
+      final supportDirectory = await getApplicationSupportDirectory();
+      final avatarDirectory = Directory(
+        '${supportDirectory.path}${Platform.pathSeparator}chat_room_avatars',
+      );
+      await avatarDirectory.create(recursive: true);
+      final cachedFile = File(
+        '${avatarDirectory.path}${Platform.pathSeparator}'
+        'room_$roomCode.$extension',
+      );
+      await cachedFile.writeAsBytes(bytes, flush: true);
+      return cachedFile.path;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  String? _cachedChatRoomAvatar(String roomCode) {
+    final room = _localDatabase
+        .getAllRooms()
+        .where((entry) => entry['roomId'] == roomCode)
+        .firstOrNull;
+    final avatar = room?['avatar'];
+    if (avatar is! String || avatar.trim().isEmpty) return null;
+    if (avatar.startsWith('data:image/')) return avatar;
+    final uri = Uri.tryParse(avatar);
+    if (uri == null || uri.scheme == 'http' || uri.scheme == 'https') {
+      return null;
+    }
+    final path = uri.scheme == 'file' ? uri.toFilePath() : avatar;
+    if (uri.scheme.isNotEmpty &&
+        uri.scheme != 'file' &&
+        !RegExp(r'^[A-Za-z]:[\\/]').hasMatch(avatar)) {
+      return null;
+    }
+    return File(path).existsSync() ? avatar : null;
   }
 
   Future<void> joinChatRoom({
@@ -932,17 +1111,24 @@ class SignalingService extends ChangeNotifier {
     _chatRoomCode = normalizedRoomCode;
     _chatDisplayName = normalizedDisplayName;
     _isChatRoomHost = false;
+    _isHostOnline = false;
     final joined = Completer<bool>();
     _chatJoinCompleter = joined;
     _chatClientSubscription = channel.stream.listen(
       (message) => unawaited(_handleChatRoomClientMessage(channel, message)),
       onError: (Object error, StackTrace stackTrace) {
         _reportChatRoomError(error, stackTrace, 'receiving chat room data');
+        if (identical(_chatClientChannel, channel)) {
+          _isHostOnline = false;
+          _chatClientChannel = null;
+          notifyListeners();
+        }
         if (!joined.isCompleted) joined.complete(false);
       },
       onDone: () {
         if (!joined.isCompleted) joined.complete(false);
         if (identical(_chatClientChannel, channel)) {
+          _isHostOnline = false;
           _chatClientChannel = null;
           notifyListeners();
         }
@@ -951,6 +1137,13 @@ class SignalingService extends ChangeNotifier {
 
     try {
       await channel.ready.timeout(_chatConnectionTimeout);
+      if (!identical(_chatClientChannel, channel)) {
+        throw const SignalingException(
+          'The chat connection was closed before it became ready.',
+        );
+      }
+      _isHostOnline = true;
+      notifyListeners();
       channel.sink.add(
         jsonEncode({
           'type': 'join_request',
@@ -967,7 +1160,11 @@ class SignalingService extends ChangeNotifier {
           'The chat host rejected the request or closed the connection.',
         );
       }
-      notifyListeners();
+      if (!identical(_chatClientChannel, channel) || !_isHostOnline) {
+        throw const SignalingException(
+          'The chat host went offline while joining.',
+        );
+      }
     } catch (error) {
       if (identical(_chatClientChannel, channel)) {
         await leaveChatRoom();
@@ -985,6 +1182,8 @@ class SignalingService extends ChangeNotifier {
     final server = _chatServer;
     _chatServer = null;
     if (server != null) {
+      _isHostOnline = false;
+      _broadcastChatPresence(online: false);
       final clients = _chatClients.keys.toList();
       for (final request in _pendingChatJoins.values) {
         try {
@@ -1024,6 +1223,7 @@ class SignalingService extends ChangeNotifier {
     }
     final channel = _chatClientChannel;
     _chatClientChannel = null;
+    _isHostOnline = false;
     if (channel != null) {
       try {
         await channel.sink.close(WebSocketStatus.goingAway);
@@ -1043,7 +1243,6 @@ class SignalingService extends ChangeNotifier {
     _chatRoomCode = null;
     _chatRoomDescription = null;
     _chatRoomAvatarUrl = null;
-    _chatSharedAvatar = null;
     _isChatRoomHost = false;
     _chatRoomMessages.clear();
     _chatTrustTokens.clear();
@@ -1058,9 +1257,12 @@ class SignalingService extends ChangeNotifier {
     }
     final roomName = _chatRoomName;
     final displayName = _chatDisplayName;
-    if (roomName == null || displayName == null || !isInChatRoom) {
+    if (roomName == null ||
+        displayName == null ||
+        !isInChatRoom ||
+        !_isHostOnline) {
       throw const SignalingException(
-        'Join a chat room before sending messages.',
+        'The chat host is offline or the room connection is unavailable.',
       );
     }
 
@@ -1198,7 +1400,7 @@ class SignalingService extends ChangeNotifier {
         text: text.trim(),
         timestamp: parsedTimestamp,
       );
-      await _recordChatRoomMessage(chatMessage);
+      await _recordChatRoomMessage(chatMessage, incrementUnread: true);
       _broadcastChatText(jsonEncode(chatMessage.toJson(type: 'chat_text')));
     } catch (error, stackTrace) {
       _reportChatRoomError(error, stackTrace, 'handling a chat client message');
@@ -1266,6 +1468,13 @@ class SignalingService extends ChangeNotifier {
     channel.sink.add(
       jsonEncode({'type': 'chat_joined', 'trust_token': trustToken}),
     );
+    channel.sink.add(
+      jsonEncode({
+        'type': 'presence_update',
+        'room_code': _chatRoomCode,
+        'online': _isHostOnline,
+      }),
+    );
     _sendChatRoomMetadata(channel);
     for (final chatMessage in _chatRoomMessages) {
       channel.sink.add(
@@ -1285,9 +1494,26 @@ class SignalingService extends ChangeNotifier {
         'room_code': code,
         'name': name,
         'description': _chatRoomDescription,
-        'avatar': _chatSharedAvatar,
+        'avatar': _chatAvatarEndpointPath(),
       }),
     );
+  }
+
+  void _broadcastChatPresence({required bool online}) {
+    final code = _chatRoomCode;
+    if (code == null) return;
+    final payload = jsonEncode({
+      'type': 'presence_update',
+      'room_code': code,
+      'online': online,
+    });
+    for (final channel in _chatClients.keys.toList()) {
+      try {
+        channel.sink.add(payload);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'broadcasting chat presence');
+      }
+    }
   }
 
   Future<void> _handleChatRoomClientMessage(
@@ -1324,9 +1550,20 @@ class SignalingService extends ChangeNotifier {
           if (!stored) {
             throw StateError('The chat trust token could not be saved.');
           }
+          if (!_isHostOnline) {
+            _isHostOnline = true;
+          }
           notifyListeners();
           break;
         case 'chat_approval_pending':
+          notifyListeners();
+          break;
+        case 'presence_update':
+          final online = decoded['online'];
+          if (decoded['room_code'] != _chatRoomCode || online is! bool) {
+            throw const FormatException('Chat host sent invalid presence.');
+          }
+          _isHostOnline = online;
           notifyListeners();
           break;
         case 'chat_rejected':
@@ -1341,17 +1578,24 @@ class SignalingService extends ChangeNotifier {
               decoded,
               isHistorical: decoded['history'] == true,
             ),
+            incrementUnread: decoded['history'] != true,
           );
           break;
         case 'chat_metadata_update':
           await _applyChatRoomMetadata(decoded);
           break;
         case 'chat_room_closed':
+          _isHostOnline = false;
           _chatClientChannel = null;
+          final completer = _chatJoinCompleter;
+          if (completer != null && !completer.isCompleted) {
+            completer.complete(false);
+          }
           notifyListeners();
           break;
         case 'error':
           final error = decoded['message'];
+          _isHostOnline = false;
           final completer = _chatJoinCompleter;
           if (completer != null && !completer.isCompleted) {
             completer.complete(false);
@@ -1507,10 +1751,14 @@ class SignalingService extends ChangeNotifier {
     return '$origin-${DateTime.now().microsecondsSinceEpoch}-$_chatSequence-$entropy';
   }
 
-  Future<void> _recordChatRoomMessage(ChatMessage message) async {
+  Future<void> _recordChatRoomMessage(
+    ChatMessage message, {
+    bool incrementUnread = false,
+  }) async {
     final existingIndex = _chatRoomMessages.indexWhere(
       (item) => item.id == message.id,
     );
+    final isNewMessage = existingIndex == -1;
     if (existingIndex == -1) {
       final insertIndex = _chatRoomMessages.indexWhere(
         (item) => item.timestamp.isAfter(message.timestamp),
@@ -1527,6 +1775,18 @@ class SignalingService extends ChangeNotifier {
     if (roomName != null && _chatRoomMessages.isNotEmpty) {
       _chatRoomPreviews[roomName] = _chatRoomMessages.last;
     }
+    final roomCode = _chatRoomCode;
+    if (roomCode != null) {
+      await _localDatabase.recordRoomMessage(
+        roomId: roomCode,
+        lastMessage: _chatRoomMessages.last.text,
+        incrementUnread:
+            incrementUnread &&
+            isNewMessage &&
+            _activeChatViewRoomCode != roomCode,
+      );
+    }
+    _chatRoomMessageRevision++;
     if (!_disposed) notifyListeners();
     await _persistChatRoomHistory();
   }

@@ -538,6 +538,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get copyLanLink => 'Copy LAN Link';
 
   @override
+  String get copyPublicLink => 'Copy Public Link';
+
+  @override
+  String get publicLinkCopied => 'Public link copied!';
+
+  @override
+  String get publicIpDialogTitle => 'Enter Public IP';
+
+  @override
+  String get copy => 'Copy';
+
+  @override
   String get copyExternalLink => 'Copy External Link';
 
   @override
@@ -566,6 +578,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get yesterday => 'Yesterday';
 
   @override
+  String get unreadMessages => 'Unread Messages';
+
+  @override
   String rehostRoomTitle(String roomName) {
     return 'Re-host \"$roomName\"?';
   }
@@ -573,6 +588,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get rehostRoomBody =>
       'Your server for this group is offline (the app was restarted or the room was closed). Re-host it now with the same room code, or view the saved history read-only?';
+
+  @override
+  String get rehostDialogTitle => 'Re-host Room?';
+
+  @override
+  String get rehostDialogMessage =>
+      'Your server for this group is offline. Would you like to restart it?';
 
   @override
   String get viewHistory => 'View history';
@@ -601,4 +623,20 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deleteChatAction => 'Delete';
+
+  @override
+  String get gallery => 'Gallery';
+
+  @override
+  String get files => 'Files';
+
+  @override
+  String get photoPermissionDenied =>
+      'Photo access is required to select a group picture. Allow access in app settings and try again.';
+
+  @override
+  String get copyText => 'Copy Text';
+
+  @override
+  String get textCopied => 'Text Copied!';
 }

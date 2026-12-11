@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_localizations.dart';
+import '../services/chat_room_link.dart';
 import '../services/signaling_service.dart';
 
 class ChatRoomScreen extends StatefulWidget {
@@ -13,6 +14,7 @@ class ChatRoomScreen extends StatefulWidget {
     required this.username,
     required this.roomLink,
     required this.isHost,
+    this.roomDescription,
     this.isOffline = false,
     this.alwaysShowExternalLink = false,
     this.leaveOnDispose = true,
@@ -23,6 +25,7 @@ class ChatRoomScreen extends StatefulWidget {
   final String username;
   final String roomLink;
   final bool isHost;
+  final String? roomDescription;
 
   /// Host unreachable: show saved history only and disable sending.
   final bool isOffline;
@@ -49,6 +52,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
   bool _isNearBottom = true;
   int _unseenCount = 0;
   int _lastKnownMessageCount = 0;
+  String? _roomCode;
+  int? _firstUnreadMessageIndex;
   List<ChatMessage> _offlineMessages = const [];
   Offset _dragOffset = Offset.zero;
   late final AnimationController _swipeController = AnimationController(
@@ -60,15 +65,14 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
   void initState() {
     super.initState();
     _signaling = context.read<SignalingService>()..addListener(_onChatUpdated);
+    _roomCode = ChatRoomLink.tryParse(widget.roomLink)?.code;
+    if (_roomCode case final roomCode?) {
+      _signaling.setActiveChatRoomView(roomCode);
+      unawaited(_initializeUnreadDivider(roomCode));
+    }
     _lastShownError = _signaling.errorMessage;
     _lastKnownMessageCount = _signaling.chatRoomMessages.length;
     _scrollController.addListener(_handleScroll);
-    if (widget.isOffline) {
-      // Host unreachable: hydrate the saved history read-only.
-      _signaling.loadRoomHistorySnapshot(widget.roomName).then((history) {
-        if (mounted) setState(() => _offlineMessages = history);
-      });
-    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _scrollToBottom(animated: false);
     });
@@ -77,6 +81,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
   @override
   void dispose() {
     _signaling.removeListener(_onChatUpdated);
+    final roomCode = _roomCode;
+    if (roomCode != null) {
+      _signaling.clearActiveChatRoomView(roomCode);
+    }
     _swipeController.dispose();
     _scrollController.dispose();
     _messageController.dispose();
@@ -85,6 +93,24 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
       unawaited(_signaling.leaveChatRoom());
     }
     super.dispose();
+  }
+
+  Future<void> _initializeUnreadDivider(String roomCode) async {
+    final isConnectedRoom =
+        !widget.isOffline && _signaling.chatRoomCode == roomCode;
+    final messages = isConnectedRoom
+        ? _signaling.chatRoomMessages
+        : await _signaling.loadRoomHistorySnapshot(widget.roomName);
+    if (widget.isOffline && mounted) {
+      setState(() => _offlineMessages = messages);
+    }
+    final firstUnreadIndex = await _signaling.markChatRoomRead(
+      roomCode: roomCode,
+      messageCount: messages.length,
+    );
+    if (mounted) {
+      setState(() => _firstUnreadMessageIndex = firstUnreadIndex);
+    }
   }
 
   void _onChatUpdated() {
@@ -284,6 +310,34 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
     );
   }
 
+  Widget _buildUnreadMessagesDivider(String label) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        children: [
+          const Expanded(child: Divider(color: Colors.red, thickness: 1)),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.red,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const Expanded(child: Divider(color: Colors.red, thickness: 1)),
+        ],
+      ),
+    );
+  }
+
   Future<void> _approveRequest(ChatJoinRequest request) async {
     final l10n = AppLocalizations.of(context)!;
     try {
@@ -314,6 +368,60 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(AppLocalizations.of(context)!.externalLinkCopied)),
+    );
+  }
+
+  Future<void> _showDesktopMessageMenu(
+    ChatMessage message,
+    TapUpDetails details,
+  ) async {
+    final screenSize = MediaQuery.sizeOf(context);
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        details.globalPosition.dx,
+        details.globalPosition.dy,
+        screenSize.width - details.globalPosition.dx,
+        screenSize.height - details.globalPosition.dy,
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'copy',
+          child: Text(AppLocalizations.of(context)!.copyText),
+        ),
+      ],
+    );
+    if (action == 'copy') await _copyMessageText(message.text);
+  }
+
+  Future<void> _showMobileMessageMenu(ChatMessage message) async {
+    final shouldCopy = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 12,
+          ),
+          leading: const Icon(Icons.copy_rounded),
+          title: Text(AppLocalizations.of(context)!.copyText),
+          onTap: () => Navigator.of(sheetContext).pop(true),
+        ),
+      ),
+    );
+    if (shouldCopy == true) await _copyMessageText(message.text);
+  }
+
+  Future<void> _copyMessageText(String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        width: 200,
+        content: Text(AppLocalizations.of(context)!.textCopied),
+      ),
     );
   }
 
@@ -386,16 +494,31 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
 
   @override
   Widget build(BuildContext context) {
+    final signaling = context.watch<SignalingService>();
+    final roomCode = ChatRoomLink.tryParse(widget.roomLink)?.code;
+    final isCurrentRoom =
+        roomCode != null && signaling.chatRoomCode == roomCode;
+    final isOffline =
+        widget.isOffline || !isCurrentRoom || !signaling.isHostOnline;
     final l10n = AppLocalizations.of(context)!;
     final messages = widget.isOffline
         ? _offlineMessages
-        : _signaling.chatRoomMessages;
-    final pendingRequests = _signaling.pendingChatJoinRequests;
+        : signaling.chatRoomMessages;
+    final pendingRequests = signaling.pendingChatJoinRequests;
     final colorScheme = Theme.of(context).colorScheme;
-    final externalLink = _signaling.chatRoomExternalLink;
+    final liveDescription = widget.isOffline
+        ? null
+        : signaling.chatRoomDescription?.trim();
+    final savedDescription = widget.roomDescription?.trim();
+    final description = liveDescription != null && liveDescription.isNotEmpty
+        ? liveDescription
+        : savedDescription;
+    final headerSubtitle = description != null && description.isNotEmpty
+        ? description
+        : widget.roomLink;
+    final externalLink = signaling.chatRoomExternalLink;
     final showCloudIcon =
-        externalLink != null ||
-        (widget.alwaysShowExternalLink && !widget.isOffline);
+        externalLink != null || (widget.alwaysShowExternalLink && !isOffline);
     return GestureDetector(
       onHorizontalDragUpdate: widget.leaveOnDispose
           ? _handleSwipeDragUpdate
@@ -410,28 +533,48 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  widget.isOffline
+                  isOffline
                       ? widget.roomName
-                      : _signaling.chatRoomName ?? widget.roomName,
+                      : signaling.chatRoomName ?? widget.roomName,
                 ),
-                Text(
-                  widget.isOffline
-                      ? l10n.offlineRoomSubtitle(widget.roomLink)
-                      : widget.roomLink,
-                  style: Theme.of(context).textTheme.labelSmall,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        headerSubtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                    ),
+                    if (isOffline) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.red.withValues(alpha: 0.15),
+                          border: Border.all(color: Colors.red, width: 1),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          l10n.offlineBadge,
+                          style: const TextStyle(
+                            color: Colors.red,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ],
             ),
             actions: [
-              if (widget.isOffline)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(end: 12),
-                  child: Icon(
-                    Icons.cloud_off_rounded,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              if (_signaling.isChatRoomHost)
+              if (signaling.isChatRoomHost)
                 IconButton(
                   icon: const Icon(Icons.edit),
                   onPressed: () => _showEditRoomDialog(context),
@@ -463,7 +606,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
           body: SafeArea(
             child: Column(
               children: [
-                if (widget.isOffline)
+                if (isOffline)
                   Container(
                     width: double.infinity,
                     margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -493,7 +636,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
                       ],
                     ),
                   ),
-                if (widget.isHost && pendingRequests.isNotEmpty)
+                if (!isOffline &&
+                    signaling.isChatRoomHost &&
+                    pendingRequests.isNotEmpty)
                   Card(
                     margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                     child: Column(
@@ -546,16 +691,29 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
                                 message.senderName == widget.username;
                             final screenWidth = MediaQuery.sizeOf(context)
                                 .width;
+                            final isDesktop = screenWidth > 800;
                             // 75% of screen on mobile; hard cap on desktop so
                             // unbreakable text cannot span the whole pane.
                             final maxBubbleWidth = screenWidth * 0.75 > 520
                                 ? 520.0
                                 : screenWidth * 0.75;
+                            final messageText = Text(
+                              message.text,
+                              softWrap: true,
+                              overflow: TextOverflow.clip,
+                              style: Theme.of(context).textTheme.bodyLarge
+                                  ?.copyWith(fontSize: 15.5, height: 1.4),
+                            );
                             return Column(
                               children: [
                                 if (_isNewDay(messages, index))
                                   _buildDateSeparator(
                                     _formatTehranDate(message.timestamp),
+                                  ),
+                                if (index == _firstUnreadMessageIndex)
+                                  _buildUnreadMessagesDivider(
+                                    AppLocalizations.of(context)!
+                                        .unreadMessages,
                                   ),
                                 Padding(
                                   padding: const EdgeInsets.symmetric(
@@ -566,100 +724,109 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
                                     // LTR (English), right in RTL (Persian).
                                     // AlignmentDirectional flips automatically.
                                     alignment: AlignmentDirectional.centerStart,
-                                    child: IntrinsicWidth(
-                                      child: ConstrainedBox(
-                                        constraints: BoxConstraints(
-                                          minWidth: 80,
-                                          maxWidth: maxBubbleWidth,
-                                        ),
-                                        child: DecoratedBox(
-                                          decoration: BoxDecoration(
-                                            color: isLocal
-                                                ? colorScheme.primaryContainer
-                                                : colorScheme
-                                                      .surfaceContainerHighest,
-                                            // Telegram-style tail on the "start"
-                                            // side (flips with LTR/RTL).
-                                            borderRadius: BorderRadius.only(
-                                              topLeft: const Radius.circular(
-                                                16,
-                                              ),
-                                              topRight: const Radius.circular(
-                                                16,
-                                              ),
-                                              bottomLeft: Radius.circular(
-                                                Directionality.of(context) ==
-                                                        TextDirection.rtl
-                                                    ? 16
-                                                    : 4,
-                                              ),
-                                              bottomRight: Radius.circular(
-                                                Directionality.of(context) ==
-                                                        TextDirection.rtl
-                                                    ? 4
-                                                    : 16,
-                                              ),
-                                            ),
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onSecondaryTapUp: isDesktop
+                                          ? (details) =>
+                                                _showDesktopMessageMenu(
+                                                  message,
+                                                  details,
+                                                )
+                                          : null,
+                                      onLongPress: isDesktop
+                                          ? null
+                                          : () =>
+                                                _showMobileMessageMenu(message),
+                                      child: IntrinsicWidth(
+                                        child: ConstrainedBox(
+                                          constraints: BoxConstraints(
+                                            minWidth: 80,
+                                            maxWidth: maxBubbleWidth,
                                           ),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 16,
-                                              vertical: 10,
+                                          child: DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              color: isLocal
+                                                  ? colorScheme.primaryContainer
+                                                  : colorScheme
+                                                        .surfaceContainerHighest,
+                                              // Telegram-style tail on the "start"
+                                              // side (flips with LTR/RTL).
+                                              borderRadius: BorderRadius.only(
+                                                topLeft: const Radius.circular(
+                                                  16,
+                                                ),
+                                                topRight: const Radius.circular(
+                                                  16,
+                                                ),
+                                                bottomLeft: Radius.circular(
+                                                  Directionality.of(context) ==
+                                                          TextDirection.rtl
+                                                      ? 16
+                                                      : 4,
+                                                ),
+                                                bottomRight: Radius.circular(
+                                                  Directionality.of(context) ==
+                                                          TextDirection.rtl
+                                                      ? 4
+                                                      : 16,
+                                                ),
+                                              ),
                                             ),
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.stretch,
-                                              children: [
-                                                if (!isLocal) ...[
-                                                  Text(
-                                                    message.senderName,
-                                                    style: Theme.of(context)
-                                                        .textTheme
-                                                        .labelLarge
-                                                        ?.copyWith(
-                                                          color: colorScheme
-                                                              .primary,
-                                                          fontWeight:
-                                                              FontWeight.w700,
-                                                        ),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 16,
+                                                    vertical: 10,
                                                   ),
-                                                  const SizedBox(height: 4),
-                                                ],
-                                                Text(
-                                                  message.text,
-                                                  softWrap: true,
-                                                  overflow: TextOverflow.clip,
-                                                  style: Theme.of(context)
-                                                      .textTheme
-                                                      .bodyLarge
-                                                      ?.copyWith(
-                                                        fontSize: 15.5,
-                                                        height: 1.4,
-                                                      ),
-                                                ),
-                                                const SizedBox(height: 4),
-                                                Align(
-                                                  alignment:
-                                                      AlignmentDirectional
-                                                          .centerEnd,
-                                                  child: Text(
-                                                    _formatTehranTime(
-                                                      message.timestamp,
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.stretch,
+                                                children: [
+                                                  if (!isLocal) ...[
+                                                    Text(
+                                                      message.senderName,
+                                                      style: Theme.of(context)
+                                                          .textTheme
+                                                          .labelLarge
+                                                          ?.copyWith(
+                                                            color: colorScheme
+                                                                .primary,
+                                                            fontWeight:
+                                                                FontWeight.w700,
+                                                          ),
                                                     ),
-                                                    style: Theme.of(context)
-                                                        .textTheme
-                                                        .labelSmall
-                                                        ?.copyWith(
-                                                          fontSize: 10,
-                                                          color: colorScheme
-                                                              .onSurfaceVariant
-                                                              .withValues(
-                                                                alpha: 0.6,
-                                                              ),
-                                                        ),
+                                                    const SizedBox(height: 4),
+                                                  ],
+                                                  if (isDesktop)
+                                                    SelectionArea(
+                                                      child: messageText,
+                                                    )
+                                                  else
+                                                    messageText,
+                                                  const SizedBox(height: 4),
+                                                  Align(
+                                                    alignment:
+                                                        AlignmentDirectional
+                                                            .centerEnd,
+                                                    child: Text(
+                                                      _formatTehranTime(
+                                                        message.timestamp,
+                                                      ),
+                                                      style: Theme.of(context)
+                                                          .textTheme
+                                                          .labelSmall
+                                                          ?.copyWith(
+                                                            fontSize: 10,
+                                                            color: colorScheme
+                                                                .onSurfaceVariant
+                                                                .withValues(
+                                                                  alpha: 0.6,
+                                                                ),
+                                                          ),
+                                                    ),
                                                   ),
-                                                ),
-                                              ],
+                                                ],
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -712,7 +879,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
                           child: TextField(
                             controller: _messageController,
                             focusNode: _messageFocusNode,
-                            enabled: !widget.isOffline,
+                            enabled: !isOffline,
                             maxLength: 2000,
                             minLines: 1,
                             maxLines: 5,
@@ -742,7 +909,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
                         IconButton.filled(
                           tooltip: l10n.sendMessage,
                           onPressed:
-                              !widget.isOffline && _signaling.isInChatRoom
+                              !isOffline &&
+                                  signaling.isInChatRoom &&
+                                  signaling.isHostOnline
                               ? _sendMessage
                               : null,
                           icon: const Icon(Icons.send_rounded),

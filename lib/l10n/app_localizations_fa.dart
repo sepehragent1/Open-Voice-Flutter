@@ -537,6 +537,18 @@ class AppLocalizationsFa extends AppLocalizations {
   String get copyLanLink => 'کپی لینک شبکه محلی';
 
   @override
+  String get copyPublicLink => 'کپی لینک عمومی';
+
+  @override
+  String get publicLinkCopied => 'لینک عمومی کپی شد!';
+
+  @override
+  String get publicIpDialogTitle => 'IP عمومی را وارد کنید';
+
+  @override
+  String get copy => 'کپی';
+
+  @override
   String get copyExternalLink => 'کپی لینک خارجی';
 
   @override
@@ -565,6 +577,9 @@ class AppLocalizationsFa extends AppLocalizations {
   String get yesterday => 'دیروز';
 
   @override
+  String get unreadMessages => 'پیام‌های خوانده نشده';
+
+  @override
   String rehostRoomTitle(String roomName) {
     return 'میزبانی مجدد \"$roomName\"؟';
   }
@@ -572,6 +587,13 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get rehostRoomBody =>
       'سرور این گروه آفلاین است (اپلیکیشن دوباره راه‌اندازی شده یا اتاق بسته شده است). اکنون با همان کد اتاق میزبان شوید، یا تاریخچه ذخیره‌شده را فقط‌خواندنی ببینید؟';
+
+  @override
+  String get rehostDialogTitle => 'میزبانی مجدد اتاق؟';
+
+  @override
+  String get rehostDialogMessage =>
+      'سرور شما برای این گروه آفلاین است. آیا می‌خواهید آن را دوباره راه‌اندازی کنید؟';
 
   @override
   String get viewHistory => 'مشاهده تاریخچه';
@@ -599,4 +621,20 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get deleteChatAction => 'حذف';
+
+  @override
+  String get gallery => 'گالری';
+
+  @override
+  String get files => 'فایل‌ها';
+
+  @override
+  String get photoPermissionDenied =>
+      'برای انتخاب تصویر گروه، اجازه دسترسی به عکس‌ها لازم است. دسترسی را در تنظیمات برنامه فعال کنید و دوباره تلاش کنید.';
+
+  @override
+  String get copyText => 'کپی متن';
+
+  @override
+  String get textCopied => 'متن کپی شد!';
 }

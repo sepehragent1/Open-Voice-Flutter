@@ -1004,6 +1004,30 @@ abstract class AppLocalizations {
   /// **'Copy LAN Link'**
   String get copyLanLink;
 
+  /// No description provided for @copyPublicLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Public Link'**
+  String get copyPublicLink;
+
+  /// No description provided for @publicLinkCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Public link copied!'**
+  String get publicLinkCopied;
+
+  /// No description provided for @publicIpDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter Public IP'**
+  String get publicIpDialogTitle;
+
+  /// No description provided for @copy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy'**
+  String get copy;
+
   /// No description provided for @copyExternalLink.
   ///
   /// In en, this message translates to:
@@ -1058,6 +1082,12 @@ abstract class AppLocalizations {
   /// **'Yesterday'**
   String get yesterday;
 
+  /// No description provided for @unreadMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'Unread Messages'**
+  String get unreadMessages;
+
   /// No description provided for @rehostRoomTitle.
   ///
   /// In en, this message translates to:
@@ -1069,6 +1099,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Your server for this group is offline (the app was restarted or the room was closed). Re-host it now with the same room code, or view the saved history read-only?'**
   String get rehostRoomBody;
+
+  /// No description provided for @rehostDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-host Room?'**
+  String get rehostDialogTitle;
+
+  /// No description provided for @rehostDialogMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your server for this group is offline. Would you like to restart it?'**
+  String get rehostDialogMessage;
 
   /// No description provided for @viewHistory.
   ///
@@ -1117,6 +1159,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Delete'**
   String get deleteChatAction;
+
+  /// No description provided for @gallery.
+  ///
+  /// In en, this message translates to:
+  /// **'Gallery'**
+  String get gallery;
+
+  /// No description provided for @files.
+  ///
+  /// In en, this message translates to:
+  /// **'Files'**
+  String get files;
+
+  /// No description provided for @photoPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Photo access is required to select a group picture. Allow access in app settings and try again.'**
+  String get photoPermissionDenied;
+
+  /// No description provided for @copyText.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Text'**
+  String get copyText;
+
+  /// No description provided for @textCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Text Copied!'**
+  String get textCopied;
 }
 
 class _AppLocalizationsDelegate

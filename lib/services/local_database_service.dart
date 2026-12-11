@@ -38,6 +38,7 @@ class LocalDatabaseService {
       'description': description ?? existing?['description'],
       'avatar': avatar ?? existing?['avatar'],
       'lastMessage': lastMessage ?? existing?['lastMessage'],
+      'unreadCount': existing?['unreadCount'] ?? 0,
       'createdAt': existing?['createdAt'] ?? DateTime.now().toIso8601String(),
       'updatedAt': DateTime.now().toIso8601String(),
     });
@@ -66,6 +67,7 @@ class LocalDatabaseService {
       'description': description,
       'avatar': avatar,
       'lastMessage': existing?['lastMessage'],
+      'unreadCount': existing?['unreadCount'] ?? 0,
       'createdAt': existing?['createdAt'] ?? DateTime.now().toIso8601String(),
       'updatedAt': DateTime.now().toIso8601String(),
     });
@@ -88,6 +90,46 @@ class LocalDatabaseService {
 
   Future<void> deleteRoom(String roomId) async {
     await _roomsBox?.delete(roomId);
+  }
+
+  int unreadCountForRoom(String roomId) {
+    final value = _roomsBox?.get(roomId)?['unreadCount'];
+    return value is int && value > 0 ? value : 0;
+  }
+
+  Future<void> recordRoomMessage({
+    required String roomId,
+    required String lastMessage,
+    required bool incrementUnread,
+  }) async {
+    final box = _roomsBox;
+    if (box == null) {
+      throw StateError('The local chat database is not initialized.');
+    }
+    final existing = box.get(roomId);
+    if (existing == null) return;
+    final updated = Map<dynamic, dynamic>.from(existing)
+      ..['lastMessage'] = lastMessage
+      ..['unreadCount'] =
+          (existing['unreadCount'] is int
+              ? existing['unreadCount'] as int
+              : 0) +
+          (incrementUnread ? 1 : 0)
+      ..['updatedAt'] = DateTime.now().toIso8601String();
+    await box.put(roomId, updated);
+  }
+
+  Future<void> clearUnreadCount(String roomId) async {
+    final box = _roomsBox;
+    if (box == null) {
+      throw StateError('The local chat database is not initialized.');
+    }
+    final existing = box.get(roomId);
+    if (existing == null) return;
+    final updated = Map<dynamic, dynamic>.from(existing)
+      ..['unreadCount'] = 0
+      ..['updatedAt'] = DateTime.now().toIso8601String();
+    await box.put(roomId, updated);
   }
 
   static Future<bool> isHostReachable(
