@@ -6,7 +6,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_localizations.dart';
@@ -317,9 +316,9 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
       final extension = image.path.toLowerCase().endsWith('.png')
           ? '.png'
           : '.jpg';
-      final supportDirectory = await getApplicationSupportDirectory();
+      final storageDirectory = await widget.signaling.getUserStorageDirectory();
       final avatarDirectory = Directory(
-        '${supportDirectory.path}${Platform.pathSeparator}group_avatars',
+        '${storageDirectory.path}${Platform.pathSeparator}group_avatars',
       );
       await avatarDirectory.create(recursive: true);
       final target = File(

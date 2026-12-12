@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -818,9 +817,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<String> _persistGroupAvatar(List<int> bytes, String extension) async {
-    final supportDirectory = await getApplicationSupportDirectory();
+    final storageDirectory = await context
+        .read<SignalingService>()
+        .getUserStorageDirectory();
     final avatarDirectory = Directory(
-      '${supportDirectory.path}${Platform.pathSeparator}group_avatars',
+      '${storageDirectory.path}${Platform.pathSeparator}group_avatars',
     );
     await avatarDirectory.create(recursive: true);
     final path =
@@ -834,9 +835,11 @@ class _HomeScreenState extends State<HomeScreen> {
     String sourcePath,
     String extension,
   ) async {
-    final supportDirectory = await getApplicationSupportDirectory();
+    final storageDirectory = await context
+        .read<SignalingService>()
+        .getUserStorageDirectory();
     final avatarDirectory = Directory(
-      '${supportDirectory.path}${Platform.pathSeparator}group_avatars',
+      '${storageDirectory.path}${Platform.pathSeparator}group_avatars',
     );
     await avatarDirectory.create(recursive: true);
     final path =

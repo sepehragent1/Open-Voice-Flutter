@@ -381,6 +381,40 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
     }
   }
 
+  Future<void> _showAttachmentOptions() async {
+    final l10n = AppLocalizations.of(context)!;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: Text(l10n.imageAttachment),
+              onTap: () => Navigator.pop(sheetContext),
+            ),
+            ListTile(
+              leading: const Icon(Icons.movie_outlined),
+              title: Text(l10n.videoAttachment),
+              onTap: () => Navigator.pop(sheetContext),
+            ),
+            ListTile(
+              leading: const Icon(Icons.audiotrack_outlined),
+              title: Text(l10n.audioFileAttachment),
+              onTap: () => Navigator.pop(sheetContext),
+            ),
+            ListTile(
+              leading: const Icon(Icons.insert_drive_file_outlined),
+              title: Text(l10n.documentAttachment),
+              onTap: () => Navigator.pop(sheetContext),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _startVoiceRecording() async {
     if (_isRecordingVoiceNote ||
         _isSendingVoiceMessage ||
@@ -1686,6 +1720,21 @@ class _ChatRoomScreenState extends State<ChatRoomScreen>
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
+                                  Container(
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      color:
+                                          colorScheme.surfaceContainerHighest,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: IconButton(
+                                      tooltip: l10n.attachFile,
+                                      onPressed: _showAttachmentOptions,
+                                      icon: const Icon(Icons.attach_file),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
                                   Expanded(
                                     child: AnimatedSwitcher(
                                       duration: const Duration(

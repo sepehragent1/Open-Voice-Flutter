@@ -40,6 +40,33 @@ class AppLocalizationsFa extends AppLocalizations {
   String get settingsSubtitle => 'زبان و ظاهر دلخواه خود را انتخاب کنید.';
 
   @override
+  String get storage => 'ذخیره‌سازی';
+
+  @override
+  String get storageLocation => 'مسیر ذخیره‌سازی';
+
+  @override
+  String get defaultDocuments => 'پیش‌فرض (اسناد)';
+
+  @override
+  String get chooseStorageLocation => 'انتخاب پوشه ذخیره‌سازی';
+
+  @override
+  String get attachFile => 'پیوست فایل';
+
+  @override
+  String get imageAttachment => 'عکس';
+
+  @override
+  String get videoAttachment => 'فیلم';
+
+  @override
+  String get audioFileAttachment => 'فایل صوتی';
+
+  @override
+  String get documentAttachment => 'فایل';
+
+  @override
   String settingsSaveError(String error) {
     return 'ذخیره تنظیمات ممکن نیست: $error';
   }

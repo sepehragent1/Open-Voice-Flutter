@@ -158,6 +158,60 @@ abstract class AppLocalizations {
   /// **'Choose your preferred language and appearance.'**
   String get settingsSubtitle;
 
+  /// No description provided for @storage.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage'**
+  String get storage;
+
+  /// No description provided for @storageLocation.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage location'**
+  String get storageLocation;
+
+  /// No description provided for @defaultDocuments.
+  ///
+  /// In en, this message translates to:
+  /// **'Default (Documents)'**
+  String get defaultDocuments;
+
+  /// No description provided for @chooseStorageLocation.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a storage folder'**
+  String get chooseStorageLocation;
+
+  /// No description provided for @attachFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Attach a file'**
+  String get attachFile;
+
+  /// No description provided for @imageAttachment.
+  ///
+  /// In en, this message translates to:
+  /// **'Image'**
+  String get imageAttachment;
+
+  /// No description provided for @videoAttachment.
+  ///
+  /// In en, this message translates to:
+  /// **'Video'**
+  String get videoAttachment;
+
+  /// No description provided for @audioFileAttachment.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio File'**
+  String get audioFileAttachment;
+
+  /// No description provided for @documentAttachment.
+  ///
+  /// In en, this message translates to:
+  /// **'Document/File'**
+  String get documentAttachment;
+
   /// No description provided for @settingsSaveError.
   ///
   /// In en, this message translates to:

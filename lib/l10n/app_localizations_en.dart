@@ -41,6 +41,33 @@ class AppLocalizationsEn extends AppLocalizations {
       'Choose your preferred language and appearance.';
 
   @override
+  String get storage => 'Storage';
+
+  @override
+  String get storageLocation => 'Storage location';
+
+  @override
+  String get defaultDocuments => 'Default (Documents)';
+
+  @override
+  String get chooseStorageLocation => 'Choose a storage folder';
+
+  @override
+  String get attachFile => 'Attach a file';
+
+  @override
+  String get imageAttachment => 'Image';
+
+  @override
+  String get videoAttachment => 'Video';
+
+  @override
+  String get audioFileAttachment => 'Audio File';
+
+  @override
+  String get documentAttachment => 'Document/File';
+
+  @override
   String settingsSaveError(String error) {
     return 'Could not save settings: $error';
   }

@@ -1193,12 +1193,27 @@ class SignalingService extends ChangeNotifier {
     String roomCode, {
     bool cache = false,
   }) async {
-    final supportDirectory = await getApplicationSupportDirectory();
+    final storageDirectory = await getUserStorageDirectory();
     final directory = Directory(
-      '${supportDirectory.path}${Platform.pathSeparator}'
+      '${storageDirectory.path}${Platform.pathSeparator}'
       '${cache ? 'chat_voice_cache' : 'chat_voice_notes'}'
       '${Platform.pathSeparator}$roomCode',
     );
+    await directory.create(recursive: true);
+    return directory;
+  }
+
+  Future<Directory> getUserStorageDirectory() async {
+    Directory directory;
+    if (Platform.isWindows) {
+      final preferences = await SharedPreferences.getInstance();
+      final customPath = preferences.getString('custom_storage_path')?.trim();
+      directory = customPath != null && customPath.isNotEmpty
+          ? Directory(customPath)
+          : await getApplicationDocumentsDirectory();
+    } else {
+      directory = await getApplicationDocumentsDirectory();
+    }
     await directory.create(recursive: true);
     return directory;
   }
@@ -1422,9 +1437,9 @@ class SignalingService extends ChangeNotifier {
 
       final fileName = uri.pathSegments.last;
       final extension = fileName.substring(fileName.lastIndexOf('.') + 1);
-      final supportDirectory = await getApplicationSupportDirectory();
+      final storageDirectory = await getUserStorageDirectory();
       final avatarDirectory = Directory(
-        '${supportDirectory.path}${Platform.pathSeparator}chat_room_avatars',
+        '${storageDirectory.path}${Platform.pathSeparator}chat_room_avatars',
       );
       await avatarDirectory.create(recursive: true);
       final cachedFile = File(

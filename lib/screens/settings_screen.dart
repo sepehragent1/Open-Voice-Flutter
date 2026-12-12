@@ -1,11 +1,76 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/app_settings.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  static const _customStoragePathKey = 'custom_storage_path';
+
+  String? _customStoragePath;
+  bool _storagePathLoaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadCustomStoragePath());
+  }
+
+  Future<void> _loadCustomStoragePath() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final savedPath = preferences.getString(_customStoragePathKey);
+      if (!mounted) return;
+      setState(() {
+        _customStoragePath = savedPath?.trim().isEmpty == true
+            ? null
+            : savedPath;
+        _storagePathLoaded = true;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _storagePathLoaded = true);
+      _showStorageError(error);
+    }
+  }
+
+  Future<void> _chooseStoragePath() async {
+    final l10n = AppLocalizations.of(context)!;
+    try {
+      final selectedDirectory = await FilePicker.pickDirectory(
+        dialogTitle: l10n.chooseStorageLocation,
+      );
+      if (selectedDirectory == null || !mounted) return;
+      final path = selectedDirectory.toFilePath();
+      final preferences = await SharedPreferences.getInstance();
+      final saved = await preferences.setString(_customStoragePathKey, path);
+      if (!saved) throw StateError('The storage path could not be saved.');
+      if (!mounted) return;
+      setState(() => _customStoragePath = path);
+    } catch (error) {
+      if (!mounted) return;
+      _showStorageError(error);
+    }
+  }
+
+  void _showStorageError(Object error) {
+    final l10n = AppLocalizations.of(context)!;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(l10n.settingsSaveError('$error'))));
+  }
 
   Future<void> _changeLanguage(
     BuildContext context,
@@ -141,6 +206,34 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (Platform.isWindows) ...[
+                  const SizedBox(height: 16),
+                  Card(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                          child: Text(
+                            l10n.storage,
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.folder_open_outlined),
+                          title: Text(l10n.storageLocation),
+                          subtitle: Text(
+                            !_storagePathLoaded
+                                ? l10n.loading
+                                : _customStoragePath ?? l10n.defaultDocuments,
+                          ),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: _chooseStoragePath,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
