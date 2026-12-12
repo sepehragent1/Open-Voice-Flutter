@@ -830,6 +830,30 @@ abstract class AppLocalizations {
   /// **'Leave Room'**
   String get leaveRoom;
 
+  /// No description provided for @hostExitRoomPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Do you want to keep hosting this room in the background, or close it completely?'**
+  String get hostExitRoomPrompt;
+
+  /// No description provided for @rememberHostExitChoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember my choice for this session'**
+  String get rememberHostExitChoice;
+
+  /// No description provided for @keepHosting.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep Hosting'**
+  String get keepHosting;
+
+  /// No description provided for @closeRoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Close Room'**
+  String get closeRoom;
+
   /// No description provided for @confirmLeaveRoomTitle.
   ///
   /// In en, this message translates to:
@@ -997,6 +1021,228 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Edit Group Info'**
   String get editGroupInfo;
+
+  /// No description provided for @groupInfo.
+  ///
+  /// In en, this message translates to:
+  /// **'Group Info'**
+  String get groupInfo;
+
+  /// No description provided for @groupMembers.
+  ///
+  /// In en, this message translates to:
+  /// **'Members'**
+  String get groupMembers;
+
+  /// No description provided for @groupHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Host'**
+  String get groupHost;
+
+  /// No description provided for @groupMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Member'**
+  String get groupMember;
+
+  /// No description provided for @noGroupDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'No description'**
+  String get noGroupDescription;
+
+  /// No description provided for @noGroupMembers.
+  ///
+  /// In en, this message translates to:
+  /// **'No members to show'**
+  String get noGroupMembers;
+
+  /// No description provided for @unknownMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown member'**
+  String get unknownMember;
+
+  /// No description provided for @roleManagement.
+  ///
+  /// In en, this message translates to:
+  /// **'Role Management'**
+  String get roleManagement;
+
+  /// No description provided for @createRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Create Role'**
+  String get createRole;
+
+  /// No description provided for @createNewRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Create New Role'**
+  String get createNewRole;
+
+  /// No description provided for @editRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Role'**
+  String get editRole;
+
+  /// No description provided for @defaultRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Default role'**
+  String get defaultRole;
+
+  /// No description provided for @noRolePermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'No permissions'**
+  String get noRolePermissions;
+
+  /// No description provided for @roleName.
+  ///
+  /// In en, this message translates to:
+  /// **'Role Name'**
+  String get roleName;
+
+  /// No description provided for @roleColor.
+  ///
+  /// In en, this message translates to:
+  /// **'Role Color'**
+  String get roleColor;
+
+  /// No description provided for @accessGroupLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Access to Group Link'**
+  String get accessGroupLink;
+
+  /// No description provided for @deleteMembers.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete Members'**
+  String get deleteMembers;
+
+  /// No description provided for @assignRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Assign Role'**
+  String get assignRole;
+
+  /// No description provided for @noRole.
+  ///
+  /// In en, this message translates to:
+  /// **'No role'**
+  String get noRole;
+
+  /// No description provided for @removeMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get removeMember;
+
+  /// No description provided for @deleteMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete Member'**
+  String get deleteMember;
+
+  /// No description provided for @reply.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply'**
+  String get reply;
+
+  /// No description provided for @recordingVoiceNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Recording...'**
+  String get recordingVoiceNote;
+
+  /// No description provided for @stopVoiceRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop recording'**
+  String get stopVoiceRecording;
+
+  /// No description provided for @microphonePermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone permission is required to record a voice message.'**
+  String get microphonePermissionDenied;
+
+  /// No description provided for @voiceMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice message'**
+  String get voiceMessage;
+
+  /// No description provided for @recordVoiceMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Record voice message'**
+  String get recordVoiceMessage;
+
+  /// No description provided for @voiceMessageSendFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not send voice message: {error}'**
+  String voiceMessageSendFailed(String error);
+
+  /// No description provided for @cancelVoiceRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel recording'**
+  String get cancelVoiceRecording;
+
+  /// No description provided for @lockVoiceRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Lock recording'**
+  String get lockVoiceRecording;
+
+  /// No description provided for @sendVoiceMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Send voice message'**
+  String get sendVoiceMessage;
+
+  /// No description provided for @cancelVoiceUpload.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel voice message upload'**
+  String get cancelVoiceUpload;
+
+  /// No description provided for @playVoiceMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Play voice message'**
+  String get playVoiceMessage;
+
+  /// No description provided for @pauseVoiceMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause voice message'**
+  String get pauseVoiceMessage;
+
+  /// No description provided for @slideUpToLock.
+  ///
+  /// In en, this message translates to:
+  /// **'Slide up to lock'**
+  String get slideUpToLock;
+
+  /// No description provided for @slideLeftToCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Slide left to cancel'**
+  String get slideLeftToCancel;
+
+  /// No description provided for @noGroupAccess.
+  ///
+  /// In en, this message translates to:
+  /// **'You do not have access to this group'**
+  String get noGroupAccess;
 
   /// No description provided for @copyLanLink.
   ///

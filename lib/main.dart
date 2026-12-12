@@ -15,6 +15,7 @@ import 'screens/home_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final userId = await SignalingService.initializeUserIdentity();
   final settings = await AppSettings.load();
   final database = LocalDatabaseService();
   try {
@@ -52,6 +53,7 @@ Future<void> main() async {
                   soundEffects: context.read<SoundEffectsService>(),
                   notifications: context.read<SystemNotificationService>(),
                   appSettings: context.read<AppSettings>(),
+                  userId: userId,
                 ),
                 child: const OpenVoiceApp(),
               ),

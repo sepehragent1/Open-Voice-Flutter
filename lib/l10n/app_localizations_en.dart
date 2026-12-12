@@ -429,6 +429,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String get leaveRoom => 'Leave Room';
 
   @override
+  String get hostExitRoomPrompt =>
+      'Do you want to keep hosting this room in the background, or close it completely?';
+
+  @override
+  String get rememberHostExitChoice => 'Remember my choice for this session';
+
+  @override
+  String get keepHosting => 'Keep Hosting';
+
+  @override
+  String get closeRoom => 'Close Room';
+
+  @override
   String get confirmLeaveRoomTitle => 'Leave room?';
 
   @override
@@ -533,6 +546,120 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get editGroupInfo => 'Edit Group Info';
+
+  @override
+  String get groupInfo => 'Group Info';
+
+  @override
+  String get groupMembers => 'Members';
+
+  @override
+  String get groupHost => 'Host';
+
+  @override
+  String get groupMember => 'Member';
+
+  @override
+  String get noGroupDescription => 'No description';
+
+  @override
+  String get noGroupMembers => 'No members to show';
+
+  @override
+  String get unknownMember => 'Unknown member';
+
+  @override
+  String get roleManagement => 'Role Management';
+
+  @override
+  String get createRole => 'Create Role';
+
+  @override
+  String get createNewRole => 'Create New Role';
+
+  @override
+  String get editRole => 'Edit Role';
+
+  @override
+  String get defaultRole => 'Default role';
+
+  @override
+  String get noRolePermissions => 'No permissions';
+
+  @override
+  String get roleName => 'Role Name';
+
+  @override
+  String get roleColor => 'Role Color';
+
+  @override
+  String get accessGroupLink => 'Access to Group Link';
+
+  @override
+  String get deleteMembers => 'Delete Members';
+
+  @override
+  String get assignRole => 'Assign Role';
+
+  @override
+  String get noRole => 'No role';
+
+  @override
+  String get removeMember => 'Remove';
+
+  @override
+  String get deleteMember => 'Delete Member';
+
+  @override
+  String get reply => 'Reply';
+
+  @override
+  String get recordingVoiceNote => 'Recording...';
+
+  @override
+  String get stopVoiceRecording => 'Stop recording';
+
+  @override
+  String get microphonePermissionDenied =>
+      'Microphone permission is required to record a voice message.';
+
+  @override
+  String get voiceMessage => 'Voice message';
+
+  @override
+  String get recordVoiceMessage => 'Record voice message';
+
+  @override
+  String voiceMessageSendFailed(String error) {
+    return 'Could not send voice message: $error';
+  }
+
+  @override
+  String get cancelVoiceRecording => 'Cancel recording';
+
+  @override
+  String get lockVoiceRecording => 'Lock recording';
+
+  @override
+  String get sendVoiceMessage => 'Send voice message';
+
+  @override
+  String get cancelVoiceUpload => 'Cancel voice message upload';
+
+  @override
+  String get playVoiceMessage => 'Play voice message';
+
+  @override
+  String get pauseVoiceMessage => 'Pause voice message';
+
+  @override
+  String get slideUpToLock => 'Slide up to lock';
+
+  @override
+  String get slideLeftToCancel => 'Slide left to cancel';
+
+  @override
+  String get noGroupAccess => 'You do not have access to this group';
 
   @override
   String get copyLanLink => 'Copy LAN Link';

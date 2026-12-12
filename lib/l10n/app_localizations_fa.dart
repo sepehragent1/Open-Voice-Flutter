@@ -429,6 +429,20 @@ class AppLocalizationsFa extends AppLocalizations {
   String get leaveRoom => 'خروج از اتاق';
 
   @override
+  String get hostExitRoomPrompt =>
+      'می‌خواهید میزبانی این اتاق در پس‌زمینه ادامه پیدا کند یا آن را کاملاً ببندید؟';
+
+  @override
+  String get rememberHostExitChoice =>
+      'انتخاب من را برای این نشست به خاطر بسپار';
+
+  @override
+  String get keepHosting => 'ادامه میزبانی';
+
+  @override
+  String get closeRoom => 'بستن اتاق';
+
+  @override
   String get confirmLeaveRoomTitle => 'خروج از اتاق؟';
 
   @override
@@ -532,6 +546,120 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get editGroupInfo => 'ویرایش اطلاعات گروه';
+
+  @override
+  String get groupInfo => 'اطلاعات گروه';
+
+  @override
+  String get groupMembers => 'اعضا';
+
+  @override
+  String get groupHost => 'میزبان';
+
+  @override
+  String get groupMember => 'عضو';
+
+  @override
+  String get noGroupDescription => 'بدون توضیحات';
+
+  @override
+  String get noGroupMembers => 'عضوی برای نمایش نیست';
+
+  @override
+  String get unknownMember => 'عضو ناشناس';
+
+  @override
+  String get roleManagement => 'مدیریت نقش‌ها';
+
+  @override
+  String get createRole => 'ایجاد نقش';
+
+  @override
+  String get createNewRole => 'ایجاد نقش جدید';
+
+  @override
+  String get editRole => 'ویرایش نقش';
+
+  @override
+  String get defaultRole => 'نقش پیش‌فرض';
+
+  @override
+  String get noRolePermissions => 'بدون دسترسی';
+
+  @override
+  String get roleName => 'نام نقش';
+
+  @override
+  String get roleColor => 'رنگ نقش';
+
+  @override
+  String get accessGroupLink => 'دسترسی به لینک گروه';
+
+  @override
+  String get deleteMembers => 'حذف اعضا';
+
+  @override
+  String get assignRole => 'تخصیص نقش';
+
+  @override
+  String get noRole => 'بدون نقش';
+
+  @override
+  String get removeMember => 'حذف';
+
+  @override
+  String get deleteMember => 'حذف عضو';
+
+  @override
+  String get reply => 'پاسخ';
+
+  @override
+  String get recordingVoiceNote => 'در حال ضبط...';
+
+  @override
+  String get stopVoiceRecording => 'توقف ضبط';
+
+  @override
+  String get microphonePermissionDenied =>
+      'برای ضبط پیام صوتی، دسترسی به میکروفون لازم است.';
+
+  @override
+  String get voiceMessage => 'پیام صوتی';
+
+  @override
+  String get recordVoiceMessage => 'ضبط پیام صوتی';
+
+  @override
+  String voiceMessageSendFailed(String error) {
+    return 'ارسال پیام صوتی ممکن نشد: $error';
+  }
+
+  @override
+  String get cancelVoiceRecording => 'لغو ضبط';
+
+  @override
+  String get lockVoiceRecording => 'قفل ضبط';
+
+  @override
+  String get sendVoiceMessage => 'ارسال پیام صوتی';
+
+  @override
+  String get cancelVoiceUpload => 'لغو بارگذاری پیام صوتی';
+
+  @override
+  String get playVoiceMessage => 'پخش پیام صوتی';
+
+  @override
+  String get pauseVoiceMessage => 'توقف پیام صوتی';
+
+  @override
+  String get slideUpToLock => 'برای قفل، به بالا بکشید';
+
+  @override
+  String get slideLeftToCancel => 'برای لغو، به چپ بکشید';
+
+  @override
+  String get noGroupAccess => 'شما به این گروه دسترسی ندارید';
 
   @override
   String get copyLanLink => 'کپی لینک شبکه محلی';

@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_web_socket/shelf_web_socket.dart';
+import 'package:uuid/uuid.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../l10n/app_localizations.dart';
@@ -28,6 +29,7 @@ class RoomPeer {
     required this.id,
     required this.name,
     required this.role,
+    this.userId,
     this.quality = ConnectionQuality.medium,
     this.isConnected = true,
   });
@@ -35,17 +37,22 @@ class RoomPeer {
   final String id;
   final String name;
   final PeerRole role;
+  final String? userId;
   final ConnectionQuality quality;
   final bool isConnected;
 
-  RoomPeer copyWith({ConnectionQuality? quality, bool? isConnected}) =>
-      RoomPeer(
-        id: id,
-        name: name,
-        role: role,
-        quality: quality ?? this.quality,
-        isConnected: isConnected ?? this.isConnected,
-      );
+  RoomPeer copyWith({
+    ConnectionQuality? quality,
+    bool? isConnected,
+    String? userId,
+  }) => RoomPeer(
+    id: id,
+    name: name,
+    role: role,
+    userId: userId ?? this.userId,
+    quality: quality ?? this.quality,
+    isConnected: isConnected ?? this.isConnected,
+  );
 
   factory RoomPeer.fromJson(Map<String, dynamic> json) {
     final role = json['role'];
@@ -53,6 +60,7 @@ class RoomPeer {
       id: json['id'] as String,
       name: json['name'] as String,
       role: role == 'moderator' ? PeerRole.moderator : PeerRole.participant,
+      userId: json['user_id'] as String?,
       quality: ConnectionQuality.values.firstWhere(
         (quality) => quality.name == json['quality'],
         orElse: () => ConnectionQuality.medium,
@@ -65,10 +73,11 @@ class RoomPeer {
 }
 
 class JoinRequest {
-  const JoinRequest({required this.id, required this.name});
+  const JoinRequest({required this.id, required this.name, this.userId});
 
   final String id;
   final String name;
+  final String? userId;
 }
 
 class ChatJoinRequest {
@@ -78,6 +87,32 @@ class ChatJoinRequest {
   final String displayName;
 }
 
+class ChatRoomMember {
+  const ChatRoomMember({
+    required this.name,
+    required this.isHost,
+    this.userId,
+    this.roleId,
+    this.roleName,
+    this.roleColor,
+    this.canCopyLink = false,
+    this.canDeleteMembers = false,
+    this.hasRoleInfo = false,
+  });
+
+  final String name;
+  final bool isHost;
+  final String? userId;
+  final String? roleId;
+  final String? roleName;
+  final int? roleColor;
+  final bool canCopyLink;
+  final bool canDeleteMembers;
+  final bool hasRoleInfo;
+}
+
+enum ChatMessageType { text, voice }
+
 class ChatMessage {
   const ChatMessage({
     required this.id,
@@ -85,6 +120,15 @@ class ChatMessage {
     required this.text,
     required this.timestamp,
     this.isHistorical = false,
+    this.senderUserId,
+    this.repliedToMessageId,
+    this.repliedToUserId,
+    this.repliedToSenderName,
+    this.repliedToText,
+    this.messageType = ChatMessageType.text,
+    this.voiceId,
+    this.voiceDurationMs,
+    this.voiceUrl,
   });
 
   final String id;
@@ -92,6 +136,17 @@ class ChatMessage {
   final String text;
   final DateTime timestamp;
   final bool isHistorical;
+  final String? senderUserId;
+  final String? repliedToMessageId;
+  final String? repliedToUserId;
+  final String? repliedToSenderName;
+  final String? repliedToText;
+  final ChatMessageType messageType;
+  final String? voiceId;
+  final int? voiceDurationMs;
+  final String? voiceUrl;
+  String get previewText =>
+      messageType == ChatMessageType.voice ? 'Voice message' : text;
 
   Map<String, dynamic> toJson({String type = 'chat_message'}) => {
     'type': type,
@@ -99,6 +154,15 @@ class ChatMessage {
     'senderName': senderName,
     'text': text,
     'timestamp': timestamp.toIso8601String(),
+    'messageType': messageType.name,
+    if (senderUserId != null) 'senderUserId': senderUserId,
+    if (repliedToMessageId != null) 'repliedToMessageId': repliedToMessageId,
+    if (repliedToUserId != null) 'repliedToUserId': repliedToUserId,
+    if (repliedToSenderName != null) 'repliedToSenderName': repliedToSenderName,
+    if (repliedToText != null) 'repliedToText': repliedToText,
+    if (voiceId != null) 'voiceId': voiceId,
+    if (voiceDurationMs != null) 'voiceDurationMs': voiceDurationMs,
+    if (voiceUrl != null) 'voiceUrl': voiceUrl,
   };
 
   factory ChatMessage.fromJson(
@@ -109,15 +173,60 @@ class ChatMessage {
     final senderName = json['senderName'];
     final text = json['text'];
     final timestamp = json['timestamp'];
+    final senderUserId = json['senderUserId'];
+    final repliedToMessageId = json['repliedToMessageId'];
+    final repliedToUserId = json['repliedToUserId'];
+    final repliedToSenderName = json['repliedToSenderName'];
+    final repliedToText = json['repliedToText'];
+    final messageTypeValue = json['messageType'];
+    final voiceId = json['voiceId'];
+    final voiceDurationMs = json['voiceDurationMs'];
+    final voiceUrl = json['voiceUrl'];
+    final messageType = messageTypeValue == null
+        ? ChatMessageType.text
+        : ChatMessageType.values
+              .where((type) => type.name == messageTypeValue)
+              .firstOrNull;
     if (id is! String ||
         id.isEmpty ||
         senderName is! String ||
         senderName.isEmpty ||
         text is! String ||
-        text.isEmpty ||
         text.length > 2000 ||
-        timestamp is! String) {
+        timestamp is! String ||
+        messageType == null ||
+        (messageType == ChatMessageType.text && text.isEmpty) ||
+        (senderUserId != null &&
+            (senderUserId is! String ||
+                senderUserId.isEmpty ||
+                senderUserId.length > 128)) ||
+        (repliedToMessageId != null &&
+            (repliedToMessageId is! String ||
+                repliedToMessageId.isEmpty ||
+                repliedToMessageId.length > 200)) ||
+        (repliedToUserId != null &&
+            (repliedToUserId is! String ||
+                repliedToUserId.isEmpty ||
+                repliedToUserId.length > 128)) ||
+        (repliedToSenderName != null &&
+            (repliedToSenderName is! String ||
+                repliedToSenderName.trim().isEmpty ||
+                repliedToSenderName.length > 40)) ||
+        (repliedToText != null &&
+            (repliedToText is! String || repliedToText.length > 2000)) ||
+        (repliedToMessageId != null &&
+            (repliedToSenderName == null || repliedToText == null))) {
       throw const FormatException('Invalid chat message.');
+    }
+    if (messageType == ChatMessageType.voice &&
+        (voiceId is! String ||
+            !_isChatVoiceId(voiceId) ||
+            voiceDurationMs is! int ||
+            voiceDurationMs < 1 ||
+            voiceDurationMs > SignalingService.maxChatVoiceDurationMs ||
+            voiceUrl is! String ||
+            !voiceUrl.startsWith('/voice/'))) {
+      throw const FormatException('Invalid voice message.');
     }
     final parsedTimestamp = DateTime.tryParse(timestamp);
     if (parsedTimestamp == null) {
@@ -129,9 +238,26 @@ class ChatMessage {
       text: text,
       timestamp: parsedTimestamp,
       isHistorical: isHistorical,
+      senderUserId: senderUserId is String ? senderUserId : null,
+      repliedToMessageId: repliedToMessageId is String
+          ? repliedToMessageId
+          : null,
+      repliedToUserId: repliedToUserId is String ? repliedToUserId : null,
+      repliedToSenderName: repliedToSenderName is String
+          ? repliedToSenderName
+          : null,
+      repliedToText: repliedToText is String ? repliedToText : null,
+      messageType: messageType,
+      voiceId: voiceId is String ? voiceId : null,
+      voiceDurationMs: voiceDurationMs is int ? voiceDurationMs : null,
+      voiceUrl: voiceUrl is String ? voiceUrl : null,
     );
   }
 }
+
+bool _isChatVoiceId(String value) => RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+).hasMatch(value);
 
 class SignalingException implements Exception {
   const SignalingException(this.message);
@@ -142,18 +268,44 @@ class SignalingException implements Exception {
   String toString() => message;
 }
 
+class ChatVoiceUploadCancelled implements Exception {
+  const ChatVoiceUploadCancelled();
+}
+
 class _PendingChatJoin {
   const _PendingChatJoin({
     required this.id,
     required this.displayName,
     required this.guestId,
+    required this.userId,
     required this.channel,
   });
 
   final String id;
   final String displayName;
   final String guestId;
+  final String? userId;
   final WebSocketChannel channel;
+}
+
+class _PendingChatVoiceUpload {
+  _PendingChatVoiceUpload({
+    required this.voiceId,
+    required this.channel,
+    required this.file,
+    required this.sink,
+    required this.expectedBytes,
+    required this.durationMs,
+  });
+
+  final String voiceId;
+  final WebSocketChannel channel;
+  final File file;
+  final IOSink sink;
+  final int expectedBytes;
+  final int durationMs;
+  int receivedBytes = 0;
+  bool isClosed = false;
 }
 
 class SignalingService extends ChangeNotifier {
@@ -162,14 +314,22 @@ class SignalingService extends ChangeNotifier {
     required SoundEffectsService soundEffects,
     required SystemNotificationService notifications,
     required AppSettings appSettings,
-  }) : this._internal(localDatabase, soundEffects, notifications, appSettings);
+    required String userId,
+  }) : this._internal(
+         localDatabase,
+         soundEffects,
+         notifications,
+         appSettings,
+         userId,
+       );
 
   SignalingService._internal(
     this._localDatabase,
     this._soundEffects,
     this._notifications,
     this._appSettings,
-  ) {
+    String userId,
+  ) : _localUserId = userId {
     _webRtcService.onSpeakingChanged = _handleSpeakingChanged;
     _webRtcService.onLocalSpeakingChanged = _handleLocalSpeakingChanged;
   }
@@ -179,9 +339,31 @@ class SignalingService extends ChangeNotifier {
   static const _reconnectionWindow = Duration(seconds: 20);
   static const _qualityReportingInterval = Duration(seconds: 3);
   static const _chatConnectionTimeout = Duration(seconds: 5);
+  static const maxChatVoiceDurationMs = 10 * 60 * 1000;
+  static const maxChatVoiceBytes = 10 * 1024 * 1024;
+  static const _chatVoiceChunkSize = 64 * 1024;
+  static const _chatVoiceTransferTimeout = Duration(seconds: 30);
   static const _chatDefaultPort = 8080;
   static const _roomCodeLength = 6;
   static const _roomCodeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  static const _userIdPreferenceKey = 'open_voice_user_id';
+  static final _userIdPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static Future<String> initializeUserIdentity() async {
+    final preferences = await SharedPreferences.getInstance();
+    final existing = preferences.getString(_userIdPreferenceKey);
+    if (existing != null && _userIdPattern.hasMatch(existing)) {
+      return existing;
+    }
+    final userId = const Uuid().v4();
+    final saved = await preferences.setString(_userIdPreferenceKey, userId);
+    if (!saved) throw StateError('The user identity could not be saved.');
+    return userId;
+  }
+
+  Future<String> _ensureLocalUserId() async => _localUserId;
 
   HttpServer? _server;
   WebSocketChannel? _clientChannel;
@@ -196,7 +378,13 @@ class SignalingService extends ChangeNotifier {
   StreamSubscription<dynamic>? _chatClientSubscription;
   final Map<WebSocketChannel, _PendingChatJoin> _pendingChatJoins = {};
   final Map<WebSocketChannel, String> _chatClients = {};
+  final Map<WebSocketChannel, String?> _chatUserIds = {};
+  final Map<WebSocketChannel, _PendingChatVoiceUpload>
+  _pendingChatVoiceUploads = {};
+  final Map<String, Completer<String?>> _pendingChatVoiceStarts = {};
+  final Map<String, Completer<String?>> _pendingChatVoiceResults = {};
   final List<ChatMessage> _chatRoomMessages = [];
+  List<ChatRoomMember> _chatRoomMembers = const [];
   final Map<String, ChatMessage> _chatRoomPreviews = {};
   final Map<String, String> _chatTrustTokens = {};
   Future<void> _chatHistoryWriteQueue = Future<void>.value();
@@ -216,9 +404,13 @@ class SignalingService extends ChangeNotifier {
   String? _chatRoomIp;
   int? _chatRoomPort;
   String? _chatDisplayName;
+  final String _localUserId;
   String? _chatRoomCode;
   bool _isChatRoomHost = false;
   bool _isHostOnline = false;
+  bool _chatRoomKicked = false;
+  final Map<String, Completer<void>> _pendingChatKicks = {};
+  bool? keepHostingPreference;
   final Set<String> _pendingPeerNotifications = {};
   final WebRtcService _webRtcService = WebRtcService();
   final SoundEffectsService _soundEffects;
@@ -232,11 +424,56 @@ class SignalingService extends ChangeNotifier {
   List<ChatMessage> get chatMessages => List.unmodifiable(_chatMessages);
   List<ChatMessage> get chatRoomMessages =>
       List.unmodifiable(_chatRoomMessages);
+  List<ChatRoomMember> get chatRoomMembers {
+    if (!_isChatRoomHost) return List.unmodifiable(_chatRoomMembers);
+    final members = <ChatRoomMember>[];
+    final hostName = _chatDisplayName;
+    if (hostName != null && hostName.isNotEmpty) {
+      members.add(_chatMember(hostName, isHost: true, userId: _localUserId));
+    }
+    members.addAll(
+      _chatClients.entries.map(
+        (entry) => _chatMember(
+          entry.value,
+          isHost: false,
+          userId: _chatUserIds[entry.key],
+        ),
+      ),
+    );
+    return List.unmodifiable(members);
+  }
+
+  ChatRoomMember _chatMember(
+    String name, {
+    required bool isHost,
+    required String? userId,
+  }) {
+    final roomCode = _chatRoomCode;
+    final roleId = roomCode == null || userId == null
+        ? null
+        : _localDatabase.getRoomMemberRoleAssignments(roomCode)[userId];
+    final role = roleId == null
+        ? null
+        : _localDatabase.getRoomRole(roomCode!, roleId);
+    return ChatRoomMember(
+      name: name,
+      isHost: isHost,
+      userId: userId,
+      roleId: roleId,
+      roleName: role?['roleName'] as String?,
+      roleColor: role?['color'] as int?,
+      canCopyLink: role?['canCopyLink'] == true,
+      canDeleteMembers: role?['canDeleteMembers'] == true,
+    );
+  }
+
   ChatMessage? lastChatRoomMessageFor(String roomName) =>
       _chatRoomPreviews[roomName];
   bool get isInChatRoom => _chatServer != null || _chatClientChannel != null;
   bool get isChatRoomHost => _isChatRoomHost;
   bool get isHostOnline => _isHostOnline;
+  bool get isChatRoomKicked => _chatRoomKicked;
+  String get userId => _localUserId;
   String? get chatRoomName => _chatRoomName;
   String? get chatRoomIp => _chatRoomIp;
   int? get chatRoomPort => _chatRoomPort;
@@ -253,6 +490,28 @@ class SignalingService extends ChangeNotifier {
   }
 
   String? get activeChatRoomLink => _isHostOnline ? chatRoomLink : null;
+
+  bool canCopyChatRoomLink(String roomCode) {
+    if (isChatRoomKickedFor(roomCode)) return false;
+    if (_isChatRoomHost && _chatRoomCode == roomCode) return true;
+    return _localDatabase.canCopyRoomLink(
+      roomCode: roomCode,
+      userId: _localUserId,
+    );
+  }
+
+  bool canDeleteChatRoomMembers(String roomCode) {
+    if (isChatRoomKickedFor(roomCode)) return false;
+    if (_isChatRoomHost && _chatRoomCode == roomCode) return true;
+    return _localDatabase.canDeleteRoomMembers(
+      roomCode: roomCode,
+      userId: _localUserId,
+    );
+  }
+
+  bool isChatRoomKickedFor(String roomCode) =>
+      (_chatRoomCode == roomCode && _chatRoomKicked) ||
+      _localDatabase.isRoomKicked(roomCode);
 
   void setActiveChatRoomView(String? roomCode) {
     _activeChatViewRoomCode = roomCode;
@@ -385,6 +644,7 @@ class SignalingService extends ChangeNotifier {
   }) async {
     await leaveChatRoom();
     await leaveRoom();
+    final userId = await _ensureLocalUserId();
     _isHost = true;
     _hostDisplayName = displayName;
     _port = port;
@@ -404,6 +664,7 @@ class SignalingService extends ChangeNotifier {
           id: _hostPeerId,
           name: _hostDisplayName,
           role: PeerRole.moderator,
+          userId: userId,
           quality: ConnectionQuality.strong,
         ),
       ]);
@@ -439,6 +700,7 @@ class SignalingService extends ChangeNotifier {
   }) async {
     await leaveChatRoom();
     await leaveRoom();
+    final userId = await _ensureLocalUserId();
     _isHost = false;
     _hostIp = hostIp;
     _port = port;
@@ -465,7 +727,11 @@ class SignalingService extends ChangeNotifier {
       await channel.ready.timeout(_connectionTimeout);
       _listenToClientChannel(channel);
       channel.sink.add(
-        jsonEncode({'type': 'join_request', 'name': displayName}),
+        jsonEncode({
+          'type': 'join_request',
+          'name': displayName,
+          'user_id': userId,
+        }),
       );
       _isWaitingForApproval = true;
       notifyListeners();
@@ -666,6 +932,7 @@ class SignalingService extends ChangeNotifier {
       id: 'peer-${++_peerSequence}',
       name: request.name,
       role: PeerRole.participant,
+      userId: request.userId,
     );
     final reconnectToken = _createReconnectToken();
     _reconnectTokensByPeerId[newPeer.id] = reconnectToken;
@@ -704,6 +971,12 @@ class SignalingService extends ChangeNotifier {
     }
     return '$requestedName $suffix';
   }
+
+  bool _isVoiceUserIdActive(String userId) =>
+      _localUserId == userId ||
+      _connectedPeers.values.any((peer) => peer.userId == userId) ||
+      _disconnectedPeers.values.any((peer) => peer.userId == userId) ||
+      _pendingJoinRequests.values.any((request) => request.userId == userId);
 
   String _createReconnectToken() {
     final random = math.Random.secure();
@@ -756,6 +1029,7 @@ class SignalingService extends ChangeNotifier {
     }
     await leaveChatRoom();
     await leaveRoom();
+    await _ensureLocalUserId();
     _chatRoomName = normalizedRoomName;
     _chatRoomDescription = null;
     _chatRoomAvatarUrl = null;
@@ -767,6 +1041,7 @@ class SignalingService extends ChangeNotifier {
       _chatRoomCode = roomCode != null && _isValidChatRoomCode(roomCode)
           ? roomCode
           : _generateChatRoomCode();
+      await _localDatabase.ensureDefaultMemberRole(_chatRoomCode!);
       await _loadChatTrustTokens(_chatRoomCode!);
       if (normalizedRoomName.isNotEmpty) {
         await _loadChatRoomHistory(normalizedRoomName);
@@ -786,6 +1061,11 @@ class SignalingService extends ChangeNotifier {
             request.url.pathSegments.length == 3 &&
             request.url.pathSegments.first == 'avatar') {
           return _serveChatRoomAvatar(request);
+        }
+        if (request.method == 'GET' &&
+            request.url.pathSegments.length == 3 &&
+            request.url.pathSegments.first == 'voice') {
+          return _serveChatRoomVoice(request);
         }
         return Response.notFound('Not found');
       });
@@ -849,6 +1129,7 @@ class SignalingService extends ChangeNotifier {
       'name': name,
       'description': _chatRoomDescription,
       'avatar': _chatAvatarEndpointPath(),
+      'members': _encodedChatRoomMembers(),
     });
     for (final channel in _chatClients.keys.toList()) {
       try {
@@ -908,6 +1189,49 @@ class SignalingService extends ChangeNotifier {
     );
   }
 
+  Future<Directory> _chatVoiceDirectory(
+    String roomCode, {
+    bool cache = false,
+  }) async {
+    final supportDirectory = await getApplicationSupportDirectory();
+    final directory = Directory(
+      '${supportDirectory.path}${Platform.pathSeparator}'
+      '${cache ? 'chat_voice_cache' : 'chat_voice_notes'}'
+      '${Platform.pathSeparator}$roomCode',
+    );
+    await directory.create(recursive: true);
+    return directory;
+  }
+
+  Future<Response> _serveChatRoomVoice(Request request) async {
+    final segments = request.url.pathSegments;
+    final roomCode = _chatRoomCode;
+    if (!_isChatRoomHost ||
+        roomCode == null ||
+        segments.length != 3 ||
+        segments[1] != roomCode ||
+        !_isValidChatRoomCode(segments[1]) ||
+        !_isChatVoiceId(segments[2])) {
+      return Response.notFound('Not found');
+    }
+
+    final directory = await _chatVoiceDirectory(roomCode);
+    final file = File(
+      '${directory.path}${Platform.pathSeparator}${segments[2]}.m4a',
+    );
+    if (!await file.exists()) return Response.notFound('Not found');
+    final size = await file.length();
+    if (size <= 0 || size > maxChatVoiceBytes) return Response(413);
+    return Response.ok(
+      file.openRead(),
+      headers: {
+        'content-type': 'audio/mp4',
+        'cache-control': 'private, max-age=3600',
+        'content-length': '$size',
+      },
+    );
+  }
+
   Future<void> _applyChatRoomMetadata(Map<String, dynamic> message) async {
     final ip = _chatRoomIp;
     final port = _chatRoomPort;
@@ -915,6 +1239,7 @@ class SignalingService extends ChangeNotifier {
     final nameValue = message['name'];
     final descriptionValue = message['description'];
     final avatarValue = message['avatar'];
+    final membersValue = message['members'];
     if (ip == null ||
         port == null ||
         code == null ||
@@ -926,8 +1251,60 @@ class SignalingService extends ChangeNotifier {
             (descriptionValue is! String ||
                 descriptionValue.trim().length > 1000)) ||
         (avatarValue != null &&
-            (avatarValue is! String || avatarValue.length > 700 * 1024))) {
+            (avatarValue is! String || avatarValue.length > 700 * 1024)) ||
+        (membersValue != null && membersValue is! List)) {
       throw const FormatException('Host sent invalid chat room metadata.');
+    }
+
+    List<ChatRoomMember>? members;
+    if (membersValue is List) {
+      members = [];
+      for (final item in membersValue) {
+        if (item is! Map<String, dynamic>) {
+          throw const FormatException('Host sent invalid chat room members.');
+        }
+        final memberName = item['name'];
+        final isHost = item['is_host'];
+        final userIdValue = item['user_id'];
+        final roleIdValue = item['role_id'];
+        final roleNameValue = item['role_name'];
+        final roleColorValue = item['role_color'];
+        final canCopyLinkValue = item['can_copy_link'];
+        final canDeleteMembersValue = item['can_delete_members'];
+        if (memberName is! String ||
+            memberName.trim().isEmpty ||
+            memberName.trim().length > 40 ||
+            isHost is! bool ||
+            (userIdValue != null &&
+                (userIdValue is! String ||
+                    !_userIdPattern.hasMatch(userIdValue))) ||
+            (roleIdValue != null &&
+                (roleIdValue is! String ||
+                    roleNameValue is! String ||
+                    roleNameValue.trim().isEmpty ||
+                    roleColorValue is! int ||
+                    canCopyLinkValue is! bool ||
+                    canDeleteMembersValue is! bool)) ||
+            (roleIdValue == null &&
+                (roleNameValue != null || roleColorValue != null)) ||
+            (canCopyLinkValue != null && canCopyLinkValue is! bool) ||
+            (canDeleteMembersValue != null && canDeleteMembersValue is! bool)) {
+          throw const FormatException('Host sent invalid chat room members.');
+        }
+        members.add(
+          ChatRoomMember(
+            name: memberName.trim(),
+            isHost: isHost,
+            userId: userIdValue is String ? userIdValue : null,
+            roleId: roleIdValue is String ? roleIdValue : null,
+            roleName: roleNameValue is String ? roleNameValue : null,
+            roleColor: roleColorValue is int ? roleColorValue : null,
+            canCopyLink: canCopyLinkValue == true,
+            canDeleteMembers: canDeleteMembersValue == true,
+            hasRoleInfo: item.containsKey('role_id'),
+          ),
+        );
+      }
     }
 
     final name = nameValue.trim();
@@ -965,6 +1342,27 @@ class SignalingService extends ChangeNotifier {
     _chatRoomName = name;
     _chatRoomDescription = description;
     _chatRoomAvatarUrl = avatar;
+    if (members != null) _chatRoomMembers = members;
+    for (final member in members ?? const <ChatRoomMember>[]) {
+      final userId = member.userId;
+      final roleId = member.roleId;
+      if (userId == null || !member.hasRoleInfo) continue;
+      if (roleId != null) {
+        await _localDatabase.upsertRoomRole(
+          roomCode: code,
+          roleId: roleId,
+          roleName: member.roleName!,
+          color: member.roleColor!,
+          canCopyLink: member.canCopyLink,
+          canDeleteMembers: member.canDeleteMembers,
+        );
+      }
+      await _localDatabase.assignRoomRole(
+        roomCode: code,
+        userId: userId,
+        roleId: roleId,
+      );
+    }
     await _localDatabase.updateRoomMetadata(
       roomId: code,
       roomName: name,
@@ -1086,9 +1484,15 @@ class SignalingService extends ChangeNotifier {
     if (!_isValidChatRoomCode(normalizedRoomCode)) {
       throw const SignalingException('Room code must contain 6 characters.');
     }
+    if (_localDatabase.isRoomKicked(normalizedRoomCode)) {
+      throw const SignalingException(
+        'You do not have access to this chat room.',
+      );
+    }
 
     await leaveChatRoom();
     await leaveRoom();
+    final userId = await _ensureLocalUserId();
     final preferences = await SharedPreferences.getInstance();
     final guestId = await _getOrCreateChatGuestId(preferences);
     final trustToken = preferences.getString(
@@ -1110,7 +1514,9 @@ class SignalingService extends ChangeNotifier {
     _chatRoomPort = port;
     _chatRoomCode = normalizedRoomCode;
     _chatDisplayName = normalizedDisplayName;
+    _chatRoomMembers = const [];
     _isChatRoomHost = false;
+    _chatRoomKicked = false;
     _isHostOnline = false;
     final joined = Completer<bool>();
     _chatJoinCompleter = joined;
@@ -1118,6 +1524,9 @@ class SignalingService extends ChangeNotifier {
       (message) => unawaited(_handleChatRoomClientMessage(channel, message)),
       onError: (Object error, StackTrace stackTrace) {
         _reportChatRoomError(error, stackTrace, 'receiving chat room data');
+        _failPendingChatVoiceSignals(
+          const SignalingException('The chat connection was closed.'),
+        );
         if (identical(_chatClientChannel, channel)) {
           _isHostOnline = false;
           _chatClientChannel = null;
@@ -1126,6 +1535,9 @@ class SignalingService extends ChangeNotifier {
         if (!joined.isCompleted) joined.complete(false);
       },
       onDone: () {
+        _failPendingChatVoiceSignals(
+          const SignalingException('The chat connection was closed.'),
+        );
         if (!joined.isCompleted) joined.complete(false);
         if (identical(_chatClientChannel, channel)) {
           _isHostOnline = false;
@@ -1150,6 +1562,7 @@ class SignalingService extends ChangeNotifier {
           'roomName': normalizedRoomName,
           'room_code': normalizedRoomCode,
           'display_name': normalizedDisplayName,
+          'user_id': userId,
           'guest_id': guestId,
           'trust_token': trustToken,
         }),
@@ -1198,6 +1611,9 @@ class SignalingService extends ChangeNotifier {
         }
       }
       _pendingChatJoins.clear();
+      for (final uploadChannel in _pendingChatVoiceUploads.keys.toList()) {
+        await _discardChatVoiceUpload(uploadChannel, notifyClient: false);
+      }
       for (final client in clients) {
         try {
           client.sink.add(jsonEncode({'type': 'chat_room_closed'}));
@@ -1207,6 +1623,7 @@ class SignalingService extends ChangeNotifier {
         }
       }
       _chatClients.clear();
+      _chatUserIds.clear();
       try {
         await server.close(force: true);
       } catch (error, stackTrace) {
@@ -1236,6 +1653,17 @@ class SignalingService extends ChangeNotifier {
     if (completer != null && !completer.isCompleted) {
       completer.complete(false);
     }
+    for (final pendingKick in _pendingChatKicks.values) {
+      if (!pendingKick.isCompleted) {
+        pendingKick.completeError(
+          const SignalingException('The chat connection was closed.'),
+        );
+      }
+    }
+    _pendingChatKicks.clear();
+    _failPendingChatVoiceSignals(
+      const SignalingException('The chat connection was closed.'),
+    );
     _chatRoomName = null;
     _chatRoomIp = null;
     _chatRoomPort = null;
@@ -1244,12 +1672,14 @@ class SignalingService extends ChangeNotifier {
     _chatRoomDescription = null;
     _chatRoomAvatarUrl = null;
     _isChatRoomHost = false;
+    _chatRoomKicked = false;
     _chatRoomMessages.clear();
+    _chatRoomMembers = const [];
     _chatTrustTokens.clear();
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> sendChatText(String text) async {
+  Future<void> sendChatText(String text, {ChatMessage? replyTo}) async {
     final messageText = text.trim();
     if (messageText.isEmpty) return;
     if (messageText.length > 2000) {
@@ -1257,7 +1687,8 @@ class SignalingService extends ChangeNotifier {
     }
     final roomName = _chatRoomName;
     final displayName = _chatDisplayName;
-    if (roomName == null ||
+    if (_chatRoomKicked ||
+        roomName == null ||
         displayName == null ||
         !isInChatRoom ||
         !_isHostOnline) {
@@ -1267,11 +1698,24 @@ class SignalingService extends ChangeNotifier {
     }
 
     final channel = _chatClientChannel;
+    final repliedToMessage = replyTo == null
+        ? null
+        : _chatRoomMessages.where((item) => item.id == replyTo.id).firstOrNull;
+    if (replyTo != null && repliedToMessage == null) {
+      throw const SignalingException(
+        'The message you are replying to is no longer available.',
+      );
+    }
     final message = ChatMessage(
       id: _nextChatMessageId(),
       senderName: displayName,
       text: messageText,
       timestamp: DateTime.now(),
+      senderUserId: _localUserId,
+      repliedToMessageId: repliedToMessage?.id,
+      repliedToUserId: repliedToMessage?.senderUserId,
+      repliedToSenderName: repliedToMessage?.senderName,
+      repliedToText: repliedToMessage?.text,
     );
     await _recordChatRoomMessage(message);
     final payload = jsonEncode(message.toJson(type: 'chat_text'));
@@ -1294,6 +1738,459 @@ class SignalingService extends ChangeNotifier {
     }
   }
 
+  Future<void> sendChatVoice(
+    File audioFile, {
+    required Duration duration,
+    void Function(double progress)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    final roomCode = _chatRoomCode;
+    final displayName = _chatDisplayName;
+    if (_chatRoomKicked ||
+        roomCode == null ||
+        displayName == null ||
+        !isInChatRoom ||
+        !_isHostOnline) {
+      throw const SignalingException(
+        'The chat host is offline or the room connection is unavailable.',
+      );
+    }
+
+    final durationMs = duration.inMilliseconds;
+    if (durationMs <= 0 || durationMs > maxChatVoiceDurationMs) {
+      throw const SignalingException(
+        'Voice messages must be no longer than 10 minutes.',
+      );
+    }
+    if (!await audioFile.exists()) {
+      throw const SignalingException('The voice recording file is missing.');
+    }
+    final fileSize = await audioFile.length();
+    if (fileSize <= 0 || fileSize > maxChatVoiceBytes) {
+      throw const SignalingException(
+        'The voice recording exceeds the 10 MB limit.',
+      );
+    }
+    if (isCancelled?.call() == true) {
+      throw const ChatVoiceUploadCancelled();
+    }
+
+    final voiceId = const Uuid().v4();
+    final voiceUrl = Uri(pathSegments: ['voice', roomCode, voiceId]).path;
+    if (_isChatRoomHost) {
+      final directory = await _chatVoiceDirectory(roomCode);
+      final target = File(
+        '${directory.path}${Platform.pathSeparator}$voiceId.m4a',
+      );
+      try {
+        await audioFile.copy(target.path);
+        final message = ChatMessage(
+          id: _nextChatMessageId(),
+          senderName: displayName,
+          text: 'Voice message',
+          timestamp: DateTime.now(),
+          senderUserId: _localUserId,
+          messageType: ChatMessageType.voice,
+          voiceId: voiceId,
+          voiceDurationMs: durationMs,
+          voiceUrl: voiceUrl,
+        );
+        await _recordChatRoomMessage(message);
+        _broadcastChatText(jsonEncode(message.toJson(type: 'chat_text')));
+        onProgress?.call(1);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'saving a host voice message');
+        try {
+          if (await target.exists()) await target.delete();
+        } on FileSystemException catch (cleanupError, cleanupStackTrace) {
+          _reportChatRoomError(
+            cleanupError,
+            cleanupStackTrace,
+            'cleaning up a failed host voice message',
+          );
+        }
+        rethrow;
+      }
+      return;
+    }
+
+    final channel = _chatClientChannel;
+    if (channel == null) {
+      throw const SignalingException('The chat connection is unavailable.');
+    }
+    final startCompleter = Completer<String?>();
+    final resultCompleter = Completer<String?>();
+    _pendingChatVoiceStarts[voiceId] = startCompleter;
+    _pendingChatVoiceResults[voiceId] = resultCompleter;
+    File? cachedFile;
+    var uploadCommitted = false;
+    var uploadSucceeded = false;
+    RandomAccessFile? source;
+    try {
+      final cacheDirectory = await _chatVoiceDirectory(roomCode, cache: true);
+      cachedFile = File(
+        '${cacheDirectory.path}${Platform.pathSeparator}$voiceId.m4a',
+      );
+      await audioFile.copy(cachedFile.path);
+      channel.sink.add(
+        jsonEncode({
+          'type': 'voice_upload_start',
+          'voice_id': voiceId,
+          'size': fileSize,
+          'duration_ms': durationMs,
+        }),
+      );
+      final startError = await _waitForChatVoiceSignal(
+        startCompleter,
+        isCancelled,
+      );
+      if (startError != null) throw SignalingException(startError);
+      source = await audioFile.open();
+      var uploadedBytes = 0;
+      while (true) {
+        if (isCancelled?.call() == true) {
+          throw const ChatVoiceUploadCancelled();
+        }
+        final chunk = await source.read(_chatVoiceChunkSize);
+        if (chunk.isEmpty) break;
+        channel.sink.add(chunk);
+        uploadedBytes += chunk.length;
+        onProgress?.call(uploadedBytes / fileSize);
+      }
+      if (uploadedBytes != fileSize) {
+        throw const SignalingException(
+          'The voice recording could not be uploaded completely.',
+        );
+      }
+      channel.sink.add(
+        jsonEncode({'type': 'voice_upload_complete', 'voice_id': voiceId}),
+      );
+      uploadCommitted = true;
+      final resultError = await _waitForChatVoiceSignal(resultCompleter, null);
+      if (resultError != null) throw SignalingException(resultError);
+      uploadSucceeded = true;
+      onProgress?.call(1);
+    } catch (error) {
+      if (!uploadCommitted && identical(_chatClientChannel, channel)) {
+        try {
+          channel.sink.add(
+            jsonEncode({'type': 'voice_upload_cancel', 'voice_id': voiceId}),
+          );
+        } catch (sendError, stackTrace) {
+          _reportChatRoomError(
+            sendError,
+            stackTrace,
+            'cancelling a voice message upload',
+          );
+        }
+      }
+      if (!uploadSucceeded) {
+        try {
+          await cachedFile?.delete();
+        } on FileSystemException {
+          // The file may not have been created if the copy failed.
+        }
+      }
+      rethrow;
+    } finally {
+      await source?.close();
+      _pendingChatVoiceStarts.remove(voiceId);
+      _pendingChatVoiceResults.remove(voiceId);
+    }
+  }
+
+  Future<T> _waitForChatVoiceSignal<T>(
+    Completer<T> completer,
+    bool Function()? isCancelled,
+  ) async {
+    final response = completer.future.timeout(_chatVoiceTransferTimeout);
+    if (isCancelled == null) {
+      return await response;
+    }
+    final cancellation = () async {
+      while (!completer.isCompleted) {
+        if (isCancelled()) throw const ChatVoiceUploadCancelled();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (isCancelled()) throw const ChatVoiceUploadCancelled();
+      return await completer.future;
+    }();
+    return Future.any<T>([response, cancellation]);
+  }
+
+  void _failPendingChatVoiceSignals(Object error) {
+    final message = '$error';
+    for (final completer in _pendingChatVoiceStarts.values) {
+      if (!completer.isCompleted) completer.complete(message);
+    }
+    for (final completer in _pendingChatVoiceResults.values) {
+      if (!completer.isCompleted) completer.complete(message);
+    }
+    _pendingChatVoiceStarts.clear();
+    _pendingChatVoiceResults.clear();
+  }
+
+  Future<String> downloadChatVoiceMessage(
+    ChatMessage message, {
+    required String roomCode,
+    String? hostIp,
+    int? port,
+    void Function(double progress)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    final voiceId = message.voiceId;
+    final voiceUrl = message.voiceUrl;
+    if (message.messageType != ChatMessageType.voice ||
+        voiceId == null ||
+        !_isChatVoiceId(voiceId) ||
+        voiceUrl != Uri(pathSegments: ['voice', roomCode, voiceId]).path) {
+      throw const SignalingException('The voice message link is invalid.');
+    }
+
+    final localDirectory = await _chatVoiceDirectory(roomCode, cache: true);
+    final localFile = File(
+      '${localDirectory.path}${Platform.pathSeparator}$voiceId.m4a',
+    );
+    final hostDirectory = await _chatVoiceDirectory(roomCode);
+    final hostFile = File(
+      '${hostDirectory.path}${Platform.pathSeparator}$voiceId.m4a',
+    );
+    if (await hostFile.exists() && await hostFile.length() > 0) {
+      onProgress?.call(1);
+      return hostFile.path;
+    }
+    if (await localFile.exists() && await localFile.length() > 0) {
+      onProgress?.call(1);
+      return localFile.path;
+    }
+
+    final address = _chatRoomIp ?? hostIp;
+    final serverPort = _chatRoomPort ?? port;
+    if (address == null || serverPort == null) {
+      throw const SignalingException(
+        'The voice message is not available offline.',
+      );
+    }
+    final client = HttpClient();
+    final partialFile = File('${localFile.path}.part');
+    try {
+      final request = await client.getUrl(
+        Uri(scheme: 'http', host: address, port: serverPort, path: voiceUrl),
+      );
+      final response = await request.close();
+      if (response.statusCode != HttpStatus.ok) {
+        throw SignalingException(
+          'Could not download the voice message (${response.statusCode}).',
+        );
+      }
+      if (response.contentLength > maxChatVoiceBytes) {
+        throw const SignalingException(
+          'The voice message exceeds the 10 MB limit.',
+        );
+      }
+      final sink = partialFile.openWrite();
+      var downloadedBytes = 0;
+      try {
+        await for (final chunk in response) {
+          if (isCancelled?.call() == true) {
+            throw const ChatVoiceUploadCancelled();
+          }
+          downloadedBytes += chunk.length;
+          if (downloadedBytes > maxChatVoiceBytes) {
+            throw const SignalingException(
+              'The voice message exceeds the 10 MB limit.',
+            );
+          }
+          sink.add(chunk);
+          if (response.contentLength > 0) {
+            onProgress?.call(downloadedBytes / response.contentLength);
+          }
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+      if (downloadedBytes <= 0 ||
+          (response.contentLength >= 0 &&
+              downloadedBytes != response.contentLength)) {
+        throw const SignalingException(
+          'The voice message download was incomplete.',
+        );
+      }
+      await partialFile.rename(localFile.path);
+      onProgress?.call(1);
+      return localFile.path;
+    } catch (_) {
+      if (await partialFile.exists()) await partialFile.delete();
+      rethrow;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> assignChatRoomMemberRole({
+    required String userId,
+    required String? roleId,
+  }) async {
+    final roomCode = _chatRoomCode;
+    if (!_isChatRoomHost || roomCode == null) {
+      throw const SignalingException('Only the host can assign room roles.');
+    }
+    await _localDatabase.assignRoomRole(
+      roomCode: roomCode,
+      userId: userId,
+      roleId: roleId,
+    );
+    _broadcastChatRoomMembers();
+    _chatMetadataRevision++;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> saveChatRoomRole({
+    required String roleId,
+    required String roleName,
+    required int color,
+    required bool canCopyLink,
+    required bool canDeleteMembers,
+  }) async {
+    final roomCode = _chatRoomCode;
+    if (!_isChatRoomHost || roomCode == null) {
+      throw const SignalingException('Only the host can manage room roles.');
+    }
+    await _localDatabase.upsertRoomRole(
+      roomCode: roomCode,
+      roleId: roleId,
+      roleName: roleName,
+      color: color,
+      canCopyLink: canCopyLink,
+      canDeleteMembers: canDeleteMembers,
+    );
+    _broadcastChatRoomMembers();
+    _chatMetadataRevision++;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> kickChatRoomMember(String targetUserId) async {
+    final roomCode = _chatRoomCode;
+    if (roomCode == null || !isInChatRoom) {
+      throw const SignalingException('The chat room is not connected.');
+    }
+    if (targetUserId == _localUserId) {
+      throw const SignalingException('You cannot remove yourself.');
+    }
+    if (_isChatRoomHost) {
+      await _removeChatRoomMember(targetUserId);
+      return;
+    }
+    if (!_localDatabase.canDeleteRoomMembers(
+      roomCode: roomCode,
+      userId: _localUserId,
+    )) {
+      throw const SignalingException(
+        'You do not have permission to remove members.',
+      );
+    }
+    final channel = _chatClientChannel;
+    if (channel == null) {
+      throw const SignalingException('The chat connection is unavailable.');
+    }
+    if (_pendingChatKicks.containsKey(targetUserId)) return;
+    final completer = Completer<void>();
+    _pendingChatKicks[targetUserId] = completer;
+    try {
+      channel.sink.add(
+        jsonEncode({
+          'type': 'kick_user',
+          'room_code': roomCode,
+          'target_user_id': targetUserId,
+        }),
+      );
+      await completer.future.timeout(const Duration(seconds: 5));
+    } on TimeoutException {
+      throw const SignalingException(
+        'The host did not confirm the member removal.',
+      );
+    } finally {
+      if (identical(_pendingChatKicks[targetUserId], completer)) {
+        _pendingChatKicks.remove(targetUserId);
+      }
+    }
+  }
+
+  Future<void> _removeChatRoomMember(String targetUserId) async {
+    final roomCode = _chatRoomCode;
+    if (!_isChatRoomHost || roomCode == null) {
+      throw const SignalingException('Only the host can remove members.');
+    }
+    if (targetUserId == _localUserId) {
+      throw const SignalingException('The host cannot be removed.');
+    }
+    final targetEntry = _chatUserIds.entries
+        .where((entry) => entry.value == targetUserId)
+        .firstOrNull;
+    if (targetEntry == null) {
+      throw const SignalingException('That member is no longer in the room.');
+    }
+
+    await _ensureChatRoomIsSaved();
+    final bannedUserIds = _localDatabase.bannedUserIdsForRoom(roomCode).toSet()
+      ..add(targetUserId);
+    await _localDatabase.updateRoomBannedUserIds(
+      roomId: roomCode,
+      bannedUserIds: bannedUserIds.toList(),
+    );
+
+    final kickMessage = jsonEncode({
+      'type': 'user_kicked',
+      'room_code': roomCode,
+      'user_id': targetUserId,
+    });
+    for (final client in _chatClients.keys.toList()) {
+      try {
+        client.sink.add(kickMessage);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(
+          error,
+          stackTrace,
+          'broadcasting a member removal',
+        );
+      }
+    }
+
+    _chatClients.remove(targetEntry.key);
+    _chatUserIds.remove(targetEntry.key);
+    try {
+      await targetEntry.key.sink.close(WebSocketStatus.policyViolation);
+    } catch (error, stackTrace) {
+      _reportChatRoomError(error, stackTrace, 'disconnecting a removed member');
+    }
+    _broadcastChatRoomMembers();
+    _chatMetadataRevision++;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _ensureChatRoomIsSaved() async {
+    final roomCode = _chatRoomCode;
+    final roomName = _chatRoomName;
+    final roomLink = chatRoomLink;
+    if (roomCode == null || roomName == null || roomLink == null) {
+      throw StateError('The active chat room cannot be saved.');
+    }
+    final exists = _localDatabase.getAllRooms().any(
+      (room) => room['roomId'] == roomCode,
+    );
+    if (exists) return;
+    await _localDatabase.upsertRoom(
+      roomId: roomCode,
+      roomName: roomName,
+      roomCode: roomCode,
+      roomLink: roomLink,
+      isHost: true,
+      description: _chatRoomDescription,
+      avatar: _chatRoomAvatarUrl,
+    );
+  }
+
   void _handleChatRoomConnection(WebSocketChannel channel, String? protocol) {
     channel.stream.listen(
       (message) => unawaited(_handleChatRoomHostMessage(channel, message)),
@@ -1303,13 +2200,26 @@ class SignalingService extends ChangeNotifier {
           stackTrace,
           'receiving a chat client message',
         );
-        _pendingChatJoins.remove(channel);
-        _chatClients.remove(channel);
+        unawaited(_discardChatVoiceUpload(channel, notifyClient: false));
+        final removedRequest = _pendingChatJoins.remove(channel);
+        final removedClient = _chatClients.remove(channel);
+        _chatUserIds.remove(channel);
+        if (removedClient != null) {
+          _broadcastChatRoomMembers();
+        }
+        if ((removedRequest != null || removedClient != null) && !_disposed) {
+          notifyListeners();
+        }
       },
       onDone: () {
+        unawaited(_discardChatVoiceUpload(channel, notifyClient: false));
         final removedRequest = _pendingChatJoins.remove(channel);
-        _chatClients.remove(channel);
-        if (removedRequest != null && !_disposed) notifyListeners();
+        final removedClient = _chatClients.remove(channel);
+        _chatUserIds.remove(channel);
+        if (removedClient != null) _broadcastChatRoomMembers();
+        if ((removedRequest != null || removedClient != null) && !_disposed) {
+          notifyListeners();
+        }
       },
     );
   }
@@ -1319,6 +2229,10 @@ class SignalingService extends ChangeNotifier {
     dynamic message,
   ) async {
     try {
+      if (message is List<int>) {
+        await _receiveChatVoiceChunk(channel, message);
+        return;
+      }
       if (message is! String) {
         _sendProtocolError(channel, 'Messages must be JSON text.');
         return;
@@ -1337,13 +2251,24 @@ class SignalingService extends ChangeNotifier {
         final requestedRoomCode = decoded['room_code'];
         final requestedName = decoded['display_name'];
         final guestIdValue = decoded['guest_id'];
+        final userIdValue = decoded['user_id'];
         final trustTokenValue = decoded['trust_token'];
+        final historyAfterValue = decoded['history_after'];
         final name = requestedName is String ? requestedName.trim() : '';
+        final historyAfter = historyAfterValue == null
+            ? null
+            : historyAfterValue is String
+            ? DateTime.tryParse(historyAfterValue)
+            : null;
         if (requestedRoomCode != _chatRoomCode ||
             guestIdValue is! String ||
             !RegExp(r'^[a-f0-9]{64}$').hasMatch(guestIdValue) ||
+            (userIdValue != null &&
+                (userIdValue is! String ||
+                    !_userIdPattern.hasMatch(userIdValue))) ||
             name.isEmpty ||
-            name.length > 40) {
+            name.length > 40 ||
+            (historyAfterValue != null && historyAfter == null)) {
           _sendProtocolError(
             channel,
             'Invalid chat room name or display name.',
@@ -1351,26 +2276,65 @@ class SignalingService extends ChangeNotifier {
           await channel.sink.close(WebSocketStatus.policyViolation);
           return;
         }
+        final userId = userIdValue is String ? userIdValue : null;
+        if (userId != null &&
+            _localDatabase
+                .bannedUserIdsForRoom(_chatRoomCode!)
+                .contains(userId)) {
+          channel.sink.add(
+            jsonEncode({
+              'type': 'user_kicked',
+              'room_code': _chatRoomCode,
+              'user_id': userId,
+            }),
+          );
+          await channel.sink.close(WebSocketStatus.policyViolation);
+          return;
+        }
+        if (userId != null && _isChatUserIdActive(userId)) {
+          channel.sink.add(jsonEncode({'type': 'chat_rejected'}));
+          await channel.sink.close(WebSocketStatus.policyViolation);
+          return;
+        }
         final trustToken = _chatTrustTokens[guestIdValue];
         if (trustToken != null &&
             trustTokenValue is String &&
             trustTokenValue == trustToken) {
-          _approveChatClient(
+          await _approveChatClient(
             channel,
             displayName: name,
             trustToken: trustToken,
+            userId: userId,
+            historyAfter: historyAfter,
           );
         } else {
           final request = _PendingChatJoin(
             id: 'chat-request-${++_requestSequence}',
             displayName: name,
             guestId: guestIdValue,
+            userId: userId,
             channel: channel,
           );
           _pendingChatJoins[channel] = request;
           channel.sink.add(jsonEncode({'type': 'chat_approval_pending'}));
           notifyListeners();
         }
+        return;
+      }
+      if (decoded['type'] == 'kick_user') {
+        await _handleChatKickRequest(channel, decoded);
+        return;
+      }
+      if (decoded['type'] == 'voice_upload_start') {
+        await _startChatVoiceUpload(channel, decoded);
+        return;
+      }
+      if (decoded['type'] == 'voice_upload_complete') {
+        await _completeChatVoiceUpload(channel, decoded);
+        return;
+      }
+      if (decoded['type'] == 'voice_upload_cancel') {
+        await _discardChatVoiceUpload(channel, notifyClient: false);
         return;
       }
       if (decoded['type'] != 'chat_text') {
@@ -1380,12 +2344,17 @@ class SignalingService extends ChangeNotifier {
       final id = decoded['id'];
       final text = decoded['text'];
       final timestamp = decoded['timestamp'];
+      final repliedToMessageId = decoded['repliedToMessageId'];
       if (id is! String ||
           id.isEmpty ||
           text is! String ||
           text.trim().isEmpty ||
           text.length > 2000 ||
-          timestamp is! String) {
+          timestamp is! String ||
+          (repliedToMessageId != null &&
+              (repliedToMessageId is! String ||
+                  repliedToMessageId.isEmpty ||
+                  repliedToMessageId.length > 200))) {
         _sendProtocolError(channel, 'Invalid chat message.');
         return;
       }
@@ -1394,11 +2363,25 @@ class SignalingService extends ChangeNotifier {
         _sendProtocolError(channel, 'Invalid chat message timestamp.');
         return;
       }
+      final repliedToMessage = repliedToMessageId is String
+          ? _chatRoomMessages
+                .where((item) => item.id == repliedToMessageId)
+                .firstOrNull
+          : null;
+      if (repliedToMessageId != null && repliedToMessage == null) {
+        _sendProtocolError(channel, 'The replied-to message is unavailable.');
+        return;
+      }
       final chatMessage = ChatMessage(
         id: id,
         senderName: _chatClients[channel]!,
         text: text.trim(),
         timestamp: parsedTimestamp,
+        senderUserId: _chatUserIds[channel],
+        repliedToMessageId: repliedToMessage?.id,
+        repliedToUserId: repliedToMessage?.senderUserId,
+        repliedToSenderName: repliedToMessage?.senderName,
+        repliedToText: repliedToMessage?.text,
       );
       await _recordChatRoomMessage(chatMessage, incrementUnread: true);
       _broadcastChatText(jsonEncode(chatMessage.toJson(type: 'chat_text')));
@@ -1421,6 +2404,308 @@ class SignalingService extends ChangeNotifier {
     }
   }
 
+  Future<void> _startChatVoiceUpload(
+    WebSocketChannel channel,
+    Map<String, dynamic> message,
+  ) async {
+    final voiceId = message['voice_id'];
+    final size = message['size'];
+    final durationMs = message['duration_ms'];
+    final roomCode = _chatRoomCode;
+    if (voiceId is! String || !_isChatVoiceId(voiceId)) {
+      _sendProtocolError(channel, 'Invalid voice message ID.');
+      return;
+    }
+    if (roomCode == null ||
+        !_chatClients.containsKey(channel) ||
+        size is! int ||
+        size < 1 ||
+        size > maxChatVoiceBytes ||
+        durationMs is! int ||
+        durationMs < 1 ||
+        durationMs > maxChatVoiceDurationMs ||
+        _pendingChatVoiceUploads.containsKey(channel) ||
+        _pendingChatVoiceUploads.values.any(
+          (upload) => upload.voiceId == voiceId,
+        )) {
+      _sendChatVoiceUploadResult(
+        channel,
+        voiceId,
+        success: false,
+        message: 'Invalid voice message upload.',
+      );
+      return;
+    }
+
+    File? file;
+    try {
+      final directory = await _chatVoiceDirectory(roomCode);
+      file = File('${directory.path}${Platform.pathSeparator}$voiceId.m4a');
+      if (await file.exists()) {
+        throw const SignalingException('The voice message ID is already used.');
+      }
+      final upload = _PendingChatVoiceUpload(
+        voiceId: voiceId,
+        channel: channel,
+        file: file,
+        sink: file.openWrite(),
+        expectedBytes: size,
+        durationMs: durationMs,
+      );
+      _pendingChatVoiceUploads[channel] = upload;
+      channel.sink.add(
+        jsonEncode({'type': 'voice_upload_ready', 'voice_id': voiceId}),
+      );
+    } catch (error) {
+      if (_pendingChatVoiceUploads.containsKey(channel)) {
+        await _discardChatVoiceUpload(channel, notifyClient: false);
+      } else if (file != null && await file.exists()) {
+        await file.delete();
+      }
+      _sendChatVoiceUploadResult(
+        channel,
+        voiceId,
+        success: false,
+        message: '$error',
+      );
+    }
+  }
+
+  Future<void> _receiveChatVoiceChunk(
+    WebSocketChannel channel,
+    List<int> chunk,
+  ) async {
+    final upload = _pendingChatVoiceUploads[channel];
+    if (upload == null) {
+      _sendProtocolError(channel, 'No voice upload is active.');
+      return;
+    }
+    if (chunk.isEmpty ||
+        upload.receivedBytes + chunk.length > upload.expectedBytes) {
+      await _discardChatVoiceUpload(channel, notifyClient: false);
+      _sendChatVoiceUploadResult(
+        channel,
+        upload.voiceId,
+        success: false,
+        message: 'The voice upload exceeded its declared size.',
+      );
+      return;
+    }
+    try {
+      upload.sink.add(chunk);
+      upload.receivedBytes += chunk.length;
+      await upload.sink.flush();
+    } catch (error, stackTrace) {
+      _reportChatRoomError(error, stackTrace, 'writing a voice upload chunk');
+      await _discardChatVoiceUpload(channel);
+      _sendChatVoiceUploadResult(
+        channel,
+        upload.voiceId,
+        success: false,
+        message: 'Could not save the voice recording.',
+      );
+    }
+  }
+
+  Future<void> _completeChatVoiceUpload(
+    WebSocketChannel channel,
+    Map<String, dynamic> message,
+  ) async {
+    final upload = _pendingChatVoiceUploads[channel];
+    if (upload == null || message['voice_id'] != upload.voiceId) {
+      _sendChatVoiceUploadResult(
+        channel,
+        message['voice_id'] is String ? message['voice_id'] as String : '',
+        success: false,
+        message: 'The voice upload is unavailable.',
+      );
+      return;
+    }
+    if (upload.receivedBytes != upload.expectedBytes) {
+      await _discardChatVoiceUpload(channel, notifyClient: false);
+      _sendChatVoiceUploadResult(
+        channel,
+        upload.voiceId,
+        success: false,
+        message: 'The voice recording was uploaded incompletely.',
+      );
+      return;
+    }
+
+    try {
+      await upload.sink.flush();
+      await upload.sink.close();
+      upload.isClosed = true;
+      _pendingChatVoiceUploads.remove(channel);
+      final roomCode = _chatRoomCode!;
+      final chatMessage = ChatMessage(
+        id: _nextChatMessageId(),
+        senderName: _chatClients[channel]!,
+        text: 'Voice message',
+        timestamp: DateTime.now(),
+        senderUserId: _chatUserIds[channel],
+        messageType: ChatMessageType.voice,
+        voiceId: upload.voiceId,
+        voiceDurationMs: upload.durationMs,
+        voiceUrl: Uri(pathSegments: ['voice', roomCode, upload.voiceId]).path,
+      );
+      await _recordChatRoomMessage(chatMessage, incrementUnread: true);
+      _broadcastChatText(jsonEncode(chatMessage.toJson(type: 'chat_text')));
+      _sendChatVoiceUploadResult(channel, upload.voiceId, success: true);
+    } catch (error, stackTrace) {
+      _reportChatRoomError(error, stackTrace, 'completing a voice message');
+      _pendingChatVoiceUploads.remove(channel);
+      if (!upload.isClosed) {
+        try {
+          await upload.sink.close();
+          upload.isClosed = true;
+        } catch (cleanupError, cleanupStackTrace) {
+          _reportChatRoomError(
+            cleanupError,
+            cleanupStackTrace,
+            'closing a failed voice upload',
+          );
+        }
+      }
+      try {
+        if (await upload.file.exists()) await upload.file.delete();
+      } on FileSystemException catch (cleanupError, cleanupStackTrace) {
+        _reportChatRoomError(
+          cleanupError,
+          cleanupStackTrace,
+          'deleting a failed voice upload',
+        );
+      }
+      _sendChatVoiceUploadResult(
+        channel,
+        upload.voiceId,
+        success: false,
+        message: 'Could not save the voice message.',
+      );
+    }
+  }
+
+  Future<void> _discardChatVoiceUpload(
+    WebSocketChannel channel, {
+    bool notifyClient = true,
+  }) async {
+    final upload = _pendingChatVoiceUploads.remove(channel);
+    if (upload == null) return;
+    if (!upload.isClosed) {
+      try {
+        await upload.sink.close();
+        upload.isClosed = true;
+      } catch (error, stackTrace) {
+        _reportChatRoomError(
+          error,
+          stackTrace,
+          'closing a discarded voice upload',
+        );
+      }
+    }
+    try {
+      if (await upload.file.exists()) await upload.file.delete();
+    } catch (error, stackTrace) {
+      _reportChatRoomError(
+        error,
+        stackTrace,
+        'deleting a discarded voice upload',
+      );
+    }
+    if (notifyClient) {
+      _sendChatVoiceUploadResult(
+        channel,
+        upload.voiceId,
+        success: false,
+        message: 'The voice upload was cancelled.',
+      );
+    }
+  }
+
+  void _sendChatVoiceUploadResult(
+    WebSocketChannel channel,
+    String voiceId, {
+    required bool success,
+    String? message,
+  }) {
+    try {
+      channel.sink.add(
+        jsonEncode({
+          'type': 'voice_upload_result',
+          'voice_id': voiceId,
+          'success': success,
+          'message': ?message,
+        }),
+      );
+    } catch (error, stackTrace) {
+      _reportChatRoomError(error, stackTrace, 'sending voice upload status');
+    }
+  }
+
+  Future<void> _handleChatKickRequest(
+    WebSocketChannel channel,
+    Map<String, dynamic> message,
+  ) async {
+    final roomCode = _chatRoomCode;
+    final targetUserId = message['target_user_id'];
+    final actorUserId = _chatUserIds[channel];
+    if (roomCode == null ||
+        message['room_code'] != roomCode ||
+        targetUserId is! String ||
+        !_userIdPattern.hasMatch(targetUserId)) {
+      _sendKickResult(
+        channel,
+        targetUserId is String ? targetUserId : '',
+        success: false,
+        error: 'Invalid member removal request.',
+      );
+      return;
+    }
+    if (actorUserId == null ||
+        !_localDatabase.canDeleteRoomMembers(
+          roomCode: roomCode,
+          userId: actorUserId,
+        )) {
+      _sendKickResult(
+        channel,
+        targetUserId,
+        success: false,
+        error: 'You do not have permission to remove members.',
+      );
+      return;
+    }
+    try {
+      await _removeChatRoomMember(targetUserId);
+      _sendKickResult(channel, targetUserId, success: true);
+    } catch (error) {
+      _sendKickResult(channel, targetUserId, success: false, error: '$error');
+    }
+  }
+
+  void _sendKickResult(
+    WebSocketChannel channel,
+    String targetUserId, {
+    required bool success,
+    String? error,
+  }) {
+    try {
+      channel.sink.add(
+        jsonEncode({
+          'type': 'kick_result',
+          'target_user_id': targetUserId,
+          'success': success,
+          'message': ?error,
+        }),
+      );
+    } catch (sendError, stackTrace) {
+      _reportChatRoomError(
+        sendError,
+        stackTrace,
+        'sending member removal result',
+      );
+    }
+  }
+
   Future<void> approveChatJoinRequest(String requestId) async {
     final request = _pendingChatJoins.values
         .where((pending) => pending.id == requestId)
@@ -1436,10 +2721,11 @@ class SignalingService extends ChangeNotifier {
     await _saveChatTrustTokens(code);
     if (!_pendingChatJoins.containsKey(request.channel)) return;
     _pendingChatJoins.remove(request.channel);
-    _approveChatClient(
+    await _approveChatClient(
       request.channel,
       displayName: request.displayName,
       trustToken: trustToken,
+      userId: request.userId,
     );
     notifyListeners();
   }
@@ -1459,12 +2745,35 @@ class SignalingService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _approveChatClient(
+  Future<void> _approveChatClient(
     WebSocketChannel channel, {
     required String displayName,
     required String trustToken,
-  }) {
+    required String? userId,
+    DateTime? historyAfter,
+  }) async {
+    final roomCode = _chatRoomCode;
+    if (roomCode != null && userId != null) {
+      await _localDatabase.ensureDefaultMemberRole(roomCode);
+      if (!_localDatabase
+          .getRoomMemberRoleAssignments(roomCode)
+          .containsKey(userId)) {
+        final defaultRole = _localDatabase
+            .getRoomRoles(roomCode)
+            .firstWhere(
+              (role) =>
+                  (role['roleName'] as String? ?? '').trim().toLowerCase() ==
+                  'member',
+            );
+        await _localDatabase.assignRoomRole(
+          roomCode: roomCode,
+          userId: userId,
+          roleId: defaultRole['roleId'] as String,
+        );
+      }
+    }
     _chatClients[channel] = displayName;
+    _chatUserIds[channel] = userId;
     channel.sink.add(
       jsonEncode({'type': 'chat_joined', 'trust_token': trustToken}),
     );
@@ -1477,11 +2786,118 @@ class SignalingService extends ChangeNotifier {
     );
     _sendChatRoomMetadata(channel);
     for (final chatMessage in _chatRoomMessages) {
+      if (historyAfter != null &&
+          chatMessage.timestamp.isBefore(historyAfter)) {
+        continue;
+      }
       channel.sink.add(
         jsonEncode(chatMessage.toJson(type: 'chat_text')..['history'] = true),
       );
     }
+    channel.sink.add(jsonEncode({'type': 'chat_history_complete'}));
+    _broadcastChatRoomMembers();
     notifyListeners();
+  }
+
+  bool _isChatUserIdActive(String userId) =>
+      _localUserId == userId ||
+      _chatUserIds.values.contains(userId) ||
+      _pendingChatJoins.values.any((request) => request.userId == userId);
+
+  Future<void> _handleLocalChatUserKicked(WebSocketChannel channel) async {
+    final roomCode = _chatRoomCode;
+    final roomName = _chatRoomName;
+    final roomLink = chatRoomLink;
+    _chatRoomKicked = true;
+    _isHostOnline = false;
+    _chatClientChannel = null;
+    final subscription = _chatClientSubscription;
+    _chatClientSubscription = null;
+    final joinCompleter = _chatJoinCompleter;
+    if (joinCompleter != null && !joinCompleter.isCompleted) {
+      joinCompleter.complete(false);
+    }
+    if (!_disposed) notifyListeners();
+
+    try {
+      await subscription?.cancel();
+    } catch (error, stackTrace) {
+      _reportChatRoomError(
+        error,
+        stackTrace,
+        'stopping a kicked room listener',
+      );
+    }
+    try {
+      await channel.sink.close(WebSocketStatus.policyViolation);
+    } catch (error, stackTrace) {
+      _reportChatRoomError(
+        error,
+        stackTrace,
+        'closing a kicked room connection',
+      );
+    }
+
+    try {
+      if (roomCode == null || roomName == null || roomLink == null) {
+        throw StateError('The kicked chat room could not be identified.');
+      }
+      final exists = _localDatabase.getAllRooms().any(
+        (room) => room['roomId'] == roomCode,
+      );
+      if (!exists) {
+        await _localDatabase.upsertRoom(
+          roomId: roomCode,
+          roomName: roomName,
+          roomCode: roomCode,
+          roomLink: roomLink,
+          isHost: false,
+          description: _chatRoomDescription,
+          avatar: _chatRoomAvatarUrl,
+        );
+      }
+      await _localDatabase.setRoomKicked(roomId: roomCode, isKicked: true);
+      _chatMetadataRevision++;
+      if (!_disposed) notifyListeners();
+    } catch (error, stackTrace) {
+      _reportChatRoomError(error, stackTrace, 'saving the kicked room state');
+      _setError('Could not save access state for the kicked room: $error');
+    }
+  }
+
+  List<Map<String, Object?>> _encodedChatRoomMembers() => chatRoomMembers
+      .map(
+        (member) => <String, Object?>{
+          'name': member.name,
+          'is_host': member.isHost,
+          'user_id': member.userId,
+          'role_id': member.roleId,
+          'role_name': member.roleName,
+          'role_color': member.roleColor,
+          'can_copy_link': member.canCopyLink,
+          'can_delete_members': member.canDeleteMembers,
+        },
+      )
+      .toList();
+
+  void _broadcastChatRoomMembers() {
+    final roomCode = _chatRoomCode;
+    if (roomCode == null) return;
+    final payload = jsonEncode({
+      'type': 'chat_metadata_update',
+      'room_code': roomCode,
+      'name': _chatRoomName,
+      'description': _chatRoomDescription,
+      'avatar': _chatAvatarEndpointPath(),
+      'members': _encodedChatRoomMembers(),
+    });
+    for (final channel in _chatClients.keys.toList()) {
+      try {
+        channel.sink.add(payload);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'broadcasting chat members');
+      }
+    }
   }
 
   void _sendChatRoomMetadata(WebSocketChannel channel) {
@@ -1495,6 +2911,7 @@ class SignalingService extends ChangeNotifier {
         'name': name,
         'description': _chatRoomDescription,
         'avatar': _chatAvatarEndpointPath(),
+        'members': _encodedChatRoomMembers(),
       }),
     );
   }
@@ -1578,8 +2995,47 @@ class SignalingService extends ChangeNotifier {
               decoded,
               isHistorical: decoded['history'] == true,
             ),
-            incrementUnread: decoded['history'] != true,
+            incrementUnread: true,
           );
+          break;
+        case 'voice_upload_ready':
+          final voiceId = decoded['voice_id'];
+          if (voiceId is! String || !_isChatVoiceId(voiceId)) {
+            throw const FormatException(
+              'Chat host sent an invalid voice upload response.',
+            );
+          }
+          final completer = _pendingChatVoiceStarts[voiceId];
+          if (completer != null && !completer.isCompleted) {
+            completer.complete(null);
+          }
+          break;
+        case 'voice_upload_result':
+          final voiceId = decoded['voice_id'];
+          final success = decoded['success'];
+          if (voiceId is! String ||
+              !_isChatVoiceId(voiceId) ||
+              success is! bool) {
+            throw const FormatException(
+              'Chat host sent an invalid voice upload result.',
+            );
+          }
+          final error = decoded['message'];
+          final message = success
+              ? null
+              : error is String
+              ? error
+              : 'The voice message could not be sent.';
+          final start = _pendingChatVoiceStarts[voiceId];
+          if (message != null && start != null && !start.isCompleted) {
+            start.complete(message);
+          }
+          final result = _pendingChatVoiceResults[voiceId];
+          if (result != null && !result.isCompleted) {
+            result.complete(message);
+          }
+          break;
+        case 'chat_history_complete':
           break;
         case 'chat_metadata_update':
           await _applyChatRoomMetadata(decoded);
@@ -1592,6 +3048,34 @@ class SignalingService extends ChangeNotifier {
             completer.complete(false);
           }
           notifyListeners();
+          break;
+        case 'user_kicked':
+          final roomCode = decoded['room_code'];
+          final targetUserId = decoded['user_id'];
+          if (roomCode != _chatRoomCode || targetUserId is! String) {
+            throw const FormatException('Host sent an invalid kick notice.');
+          }
+          if (targetUserId != _localUserId) break;
+          await _handleLocalChatUserKicked(channel);
+          break;
+        case 'kick_result':
+          final targetUserId = decoded['target_user_id'];
+          final success = decoded['success'];
+          if (targetUserId is! String || success is! bool) {
+            throw const FormatException('Host sent an invalid kick result.');
+          }
+          final completer = _pendingChatKicks[targetUserId];
+          if (completer == null || completer.isCompleted) break;
+          if (success) {
+            completer.complete();
+          } else {
+            final error = decoded['message'];
+            completer.completeError(
+              SignalingException(
+                error is String ? error : 'The member could not be removed.',
+              ),
+            );
+          }
           break;
         case 'error':
           final error = decoded['message'];
@@ -1681,6 +3165,199 @@ class SignalingService extends ChangeNotifier {
     }
   }
 
+  Future<void> syncSavedChatRoomHistory({
+    required String hostIp,
+    required int port,
+    required String roomCode,
+    required String roomName,
+    required String displayName,
+  }) async {
+    if (_disposed ||
+        isChatRoomKickedFor(roomCode) ||
+        (_chatRoomCode == roomCode && isInChatRoom)) {
+      return;
+    }
+
+    WebSocketChannel? channel;
+    StreamSubscription<dynamic>? subscription;
+    Timer? idleTimer;
+    final remoteMessages = <ChatMessage>[];
+    final completed = Completer<void>();
+    var approved = false;
+
+    void finish() {
+      if (!completed.isCompleted) completed.complete();
+    }
+
+    void resetIdleTimer() {
+      idleTimer?.cancel();
+      idleTimer = Timer(const Duration(milliseconds: 400), finish);
+    }
+
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final userId = await _ensureLocalUserId();
+      final guestId = preferences.getString('chat_guest_id');
+      final trustToken = preferences.getString(
+        _chatGuestTrustPreferenceKey(hostIp, roomCode),
+      );
+      if (guestId == null ||
+          !RegExp(r'^[a-f0-9]{64}$').hasMatch(guestId) ||
+          trustToken == null ||
+          trustToken.isEmpty) {
+        return;
+      }
+      final localMessages = await loadRoomHistorySnapshot(roomName);
+      localMessages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      final historyAfter = localMessages.isEmpty
+          ? null
+          : localMessages.last.timestamp;
+
+      channel = WebSocketChannel.connect(
+        Uri(scheme: 'ws', host: hostIp, port: port, path: '/ws'),
+      );
+      subscription = channel.stream.listen(
+        (dynamic data) {
+          try {
+            if (data is! String) {
+              throw const FormatException(
+                'Chat host sent non-text history data.',
+              );
+            }
+            final decoded = jsonDecode(data);
+            if (decoded is! Map<String, dynamic>) {
+              throw const FormatException('Chat host sent invalid history.');
+            }
+            switch (decoded['type']) {
+              case 'chat_joined':
+                approved = true;
+                resetIdleTimer();
+                break;
+              case 'chat_text':
+                if (!approved) {
+                  throw const FormatException(
+                    'Chat host sent history before approval.',
+                  );
+                }
+                remoteMessages.add(
+                  ChatMessage.fromJson(
+                    decoded,
+                    isHistorical: decoded['history'] == true,
+                  ),
+                );
+                resetIdleTimer();
+                break;
+              case 'chat_history_complete':
+              case 'chat_approval_pending':
+              case 'chat_rejected':
+              case 'chat_room_closed':
+              case 'error':
+                finish();
+                break;
+            }
+          } catch (error, stackTrace) {
+            if (!completed.isCompleted) {
+              completed.completeError(error, stackTrace);
+            }
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!completed.isCompleted) {
+            completed.completeError(error, stackTrace);
+          }
+        },
+        onDone: finish,
+      );
+
+      await channel.ready.timeout(const Duration(seconds: 3));
+      channel.sink.add(
+        jsonEncode({
+          'type': 'join_request',
+          'roomName': roomName,
+          'room_code': roomCode,
+          'display_name': displayName,
+          'user_id': userId,
+          'guest_id': guestId,
+          'trust_token': trustToken,
+          'history_after': historyAfter?.toIso8601String(),
+        }),
+      );
+      await completed.future.timeout(const Duration(seconds: 5));
+    } on TimeoutException {
+      // Older hosts do not send a history-complete marker; their history is
+      // finalized by the short idle timer after the last message.
+    } catch (error, stackTrace) {
+      _reportChatRoomError(error, stackTrace, 'syncing saved chat history');
+      return;
+    } finally {
+      idleTimer?.cancel();
+      try {
+        await subscription?.cancel();
+      } catch (error, stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'closing a history sync');
+      }
+      try {
+        await channel?.sink.close(WebSocketStatus.goingAway);
+      } catch (error, stackTrace) {
+        _reportChatRoomError(error, stackTrace, 'closing a history sync');
+      }
+    }
+
+    if (!approved || remoteMessages.isEmpty) return;
+    try {
+      remoteMessages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      final existingMessages = await loadRoomHistorySnapshot(roomName);
+      final knownIds = existingMessages.map((message) => message.id).toSet();
+      final newMessages = remoteMessages
+          .where((message) => knownIds.add(message.id))
+          .toList();
+      if (newMessages.isEmpty) return;
+
+      final mergedMessages = [...existingMessages, ...newMessages]
+        ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      final write = _chatHistoryWriteQueue.then((_) async {
+        final currentPreferences = await SharedPreferences.getInstance();
+        final saved = await currentPreferences.setString(
+          'chat_history_$roomName',
+          jsonEncode(
+            mergedMessages
+                .map((message) => message.toJson(type: 'chat_text'))
+                .toList(),
+          ),
+        );
+        if (!saved) throw StateError('Chat history could not be saved.');
+      });
+      _chatHistoryWriteQueue = write.catchError((
+        Object error,
+        StackTrace stackTrace,
+      ) {
+        _reportChatRoomError(
+          error,
+          stackTrace,
+          'saving synchronized chat history',
+        );
+      });
+      await write;
+
+      _chatRoomPreviews[roomName] = mergedMessages.last;
+      await _localDatabase.recordRoomMessages(
+        roomId: roomCode,
+        lastMessage: mergedMessages.last.previewText,
+        unreadIncrement: _activeChatViewRoomCode == roomCode
+            ? 0
+            : newMessages.length,
+      );
+      _chatRoomMessageRevision++;
+      if (!_disposed) notifyListeners();
+    } catch (error, stackTrace) {
+      _reportChatRoomError(
+        error,
+        stackTrace,
+        'persisting synchronized chat history',
+      );
+    }
+  }
+
   bool _isValidChatRoomCode(String code) =>
       code.length == _roomCodeLength &&
       code.split('').every(_roomCodeAlphabet.contains);
@@ -1755,6 +3432,7 @@ class SignalingService extends ChangeNotifier {
     ChatMessage message, {
     bool incrementUnread = false,
   }) async {
+    if (_chatRoomKicked) return;
     final existingIndex = _chatRoomMessages.indexWhere(
       (item) => item.id == message.id,
     );
@@ -1779,7 +3457,7 @@ class SignalingService extends ChangeNotifier {
     if (roomCode != null) {
       await _localDatabase.recordRoomMessage(
         roomId: roomCode,
-        lastMessage: _chatRoomMessages.last.text,
+        lastMessage: _chatRoomMessages.last.previewText,
         incrementUnread:
             incrementUnread &&
             isNewMessage &&
@@ -2095,6 +3773,14 @@ class SignalingService extends ChangeNotifier {
 
         final requestedName = decoded['name'];
         final name = requestedName is String ? requestedName.trim() : '';
+        final userIdValue = decoded['user_id'];
+        final userId = userIdValue is String ? userIdValue : null;
+        if (userIdValue != null &&
+            (userId == null || !_userIdPattern.hasMatch(userId))) {
+          _sendProtocolError(channel, 'Invalid user identity.');
+          await channel.sink.close(WebSocketStatus.policyViolation);
+          return;
+        }
         if (name.isEmpty || name.length > 40) {
           _sendProtocolError(
             channel,
@@ -2102,10 +3788,16 @@ class SignalingService extends ChangeNotifier {
           );
           return;
         }
+        if (userId != null && _isVoiceUserIdActive(userId)) {
+          _sendProtocolError(channel, 'This user is already in the room.');
+          await channel.sink.close(WebSocketStatus.policyViolation);
+          return;
+        }
 
         final request = JoinRequest(
           id: 'request-${++_requestSequence}',
           name: _uniquePeerName(name),
+          userId: userId,
         );
         _pendingJoinRequests[channel] = request;
         notifyListeners();
@@ -2432,6 +4124,7 @@ class SignalingService extends ChangeNotifier {
                           id: peer.id,
                           name: assignedName,
                           role: peer.role,
+                          userId: peer.userId,
                           quality: peer.quality,
                           isConnected: peer.isConnected,
                         )
@@ -2517,6 +4210,7 @@ class SignalingService extends ChangeNotifier {
                         id: peer.id,
                         name: _clientDisplayName!,
                         role: peer.role,
+                        userId: peer.userId,
                         quality: peer.quality,
                         isConnected: peer.isConnected,
                       )
@@ -3057,6 +4751,7 @@ class SignalingService extends ChangeNotifier {
         id: _hostPeerId,
         name: _hostDisplayName,
         role: PeerRole.moderator,
+        userId: _localUserId,
         quality: ConnectionQuality.strong,
       ),
       ..._connectedPeers.values,
@@ -3071,6 +4766,7 @@ class SignalingService extends ChangeNotifier {
               'id': peer.id,
               'name': peer.name,
               'role': peer.role.name,
+              'user_id': peer.userId,
               'quality': peer.quality.name,
               'isConnected': peer.isConnected,
             },
